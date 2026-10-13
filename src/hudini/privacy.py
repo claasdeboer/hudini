@@ -157,7 +157,14 @@ def _best_match(
     normalized = _normalize(text)
     best: tuple[PopupTemplate, float] | None = None
     for template in templates:
-        score = fuzz.partial_ratio(template.tail, normalized)
+        # partial_ratio fits the shorter text into the longer one, so a short
+        # OCR fragment such as "a" would score 100 against any tail that holds
+        # it. A text shorter than the tail is scored on how much of the tail it
+        # covers instead, which keeps a clipped tail and rejects a fragment.
+        if len(normalized) >= len(template.tail):
+            score = fuzz.partial_ratio(template.tail, normalized)
+        else:
+            score = fuzz.ratio(template.tail, normalized)
         if score >= MATCH_THRESHOLD and (best is None or score > best[1]):
             best = (template, score)
     return best

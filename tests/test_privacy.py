@@ -198,6 +198,24 @@ class TestScreen:
         (finding,) = screen(log, TEMPLATES)
         assert finding.template == DE_TEMPLATE
 
+    @pytest.mark.parametrize("fragment", ["a", "an", "ge", "angewendet", "energy preset"])
+    def test_a_fragment_of_the_tail_does_not_match(self, make_log, fragment):
+        log = make_log([(fragment,), (fragment,)])
+        assert screen(log, TEMPLATES) == []
+
+    @pytest.mark.parametrize(
+        "clipped", ["energievoreinstellungangewendet", "energievoreinstellung angewen"]
+    )
+    def test_a_clipped_or_merged_tail_still_matches(self, make_log, clipped):
+        log = make_log([(clipped,)])
+        (finding,) = screen(log, TEMPLATES)
+        assert finding.template == DE_TEMPLATE
+
+    def test_a_clipped_tail_scores_below_the_full_tail(self, make_log):
+        (clipped,) = screen(make_log([("energievoreinstellung angewen",)]), TEMPLATES)
+        (full,) = screen(make_log([(PII_TEXT,)]), TEMPLATES)
+        assert clipped.score < full.score
+
     def test_a_non_matching_read_splits_episodes(self, make_log):
         log = make_log([(PII_TEXT,), (), (PII_TEXT,), ()])
         first, second = screen(log, TEMPLATES)
