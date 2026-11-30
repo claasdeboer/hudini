@@ -19,6 +19,7 @@ from hudini.detection import (
     Detector,
     _adopt_library_loggers,
     _checkpoint_metadata,
+    _quiet_transformers_modeling,
     load_detector,
 )
 from hudini.schema import Box
@@ -151,15 +152,49 @@ class TestLoadDetector:
             load_detector(make_checkpoint(model_name="ResNet50"), threshold=0.5)
 
 
-def test_adopt_library_loggers_routes_rfdetr_through_root():
+@pytest.fixture
+def rfdetr_loggers():
+    """The rf-detr loggers as the library leaves them: own handlers,
+    pinned level, no propagation."""
     library = logging.getLogger("rf-detr")
     backbone = logging.getLogger("rfdetr.models.backbone")
     for target in (library, backbone):
         target.handlers = [logging.StreamHandler()]
         target.setLevel(logging.INFO)
         target.propagate = False
-    _adopt_library_loggers()
+    yield library, backbone
     for target in (library, backbone):
+        target.handlers = []
+        target.setLevel(logging.NOTSET)
+
+
+@pytest.fixture
+def hudini_level():
+    """Sets the hudini.detection logger level, restored afterwards."""
+    hudini_logger = logging.getLogger("hudini.detection")
+    previous = hudini_logger.level
+    yield hudini_logger.setLevel
+    hudini_logger.setLevel(previous)
+
+
+@pytest.mark.parametrize(
+    ("level", "expected"), [(logging.INFO, logging.ERROR), (logging.DEBUG, logging.NOTSET)]
+)
+def test_adopt_library_loggers_routes_rfdetr_through_root(
+    rfdetr_loggers, hudini_level, level, expected
+):
+    hudini_level(level)
+    _adopt_library_loggers()
+    for target in (*rfdetr_loggers, logging.getLogger("rfdetr")):
         assert [type(handler) for handler in target.handlers] == [logging.NullHandler]
-        assert target.level == logging.NOTSET
+        assert target.level == expected
         assert target.propagate is True
+
+
+def test_quiet_transformers_modeling_restores_the_level(hudini_level):
+    hudini_level(logging.INFO)
+    modeling_logger = logging.getLogger("transformers.modeling_utils")
+    previous = modeling_logger.level
+    with _quiet_transformers_modeling():
+        assert modeling_logger.level == logging.ERROR
+    assert modeling_logger.level == previous
