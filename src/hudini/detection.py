@@ -9,7 +9,8 @@ This module imports torch only inside its functions.
 
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from importlib.util import find_spec
 from pathlib import Path
 from typing import NamedTuple
@@ -127,25 +128,47 @@ def _checkpoint_metadata(checkpoint: Path) -> tuple[str, int, dict[int, str]]:
 
 
 def _adopt_library_loggers() -> None:
-    """Route the rf-detr loggers through the root logging configuration.
+    """Route the rf-detr loggers through the root logging configuration,
+    and drop them to errors unless hudini logs at debug level.
 
     The library gives its loggers their own stdout and stderr handlers,
     pins their level, and stops propagation, so the hudini logging
-    setup cannot see or silence them. This strips those handlers and
-    restores propagation, so the records flow to the root logger. The
-    NullHandler stays behind, because the library only installs its
-    handlers on a logger that has none.
+    setup cannot see or silence them. Its INFO handler writes to
+    stdout, which would corrupt JSON output. This strips those handlers
+    and restores propagation, so the records flow to the root logger.
+    The NullHandler stays behind, because the library only installs its
+    handlers on a logger that has none. Must run after ``import
+    rfdetr`` and before a model is built: building one logs warnings
+    about the fine-tuned checkpoint that no user can act on.
     """
-    names = [
-        name
-        for name in logging.Logger.manager.loggerDict
-        if name in ("rf-detr", "rfdetr") or name.startswith("rfdetr.")
-    ]
+    level = logging.NOTSET if logger.isEnabledFor(logging.DEBUG) else logging.ERROR
+    names = {"rf-detr", "rfdetr"} | {
+        name for name in logging.Logger.manager.loggerDict if name.startswith("rfdetr.")
+    }
     for name in names:
         library_logger = logging.getLogger(name)
         library_logger.handlers = [logging.NullHandler()]
-        library_logger.setLevel(logging.NOTSET)
+        library_logger.setLevel(level)
         library_logger.propagate = True
+
+
+@contextmanager
+def _quiet_transformers_modeling() -> Iterator[None]:
+    """Drop the transformers model logger to errors, unless hudini logs
+    at debug level.
+
+    Compiling for inference traces the model, and the trace probes the
+    DINOv2 backbone's ``loss_function`` property, which warns about an
+    unset ``loss_type``. The detector never computes a loss.
+    """
+    modeling_logger = logging.getLogger("transformers.modeling_utils")
+    previous = modeling_logger.level
+    if not logger.isEnabledFor(logging.DEBUG):
+        modeling_logger.setLevel(logging.ERROR)
+    try:
+        yield
+    finally:
+        modeling_logger.setLevel(previous)
 
 
 def load_detector(checkpoint: Path, *, threshold: float, batched: bool = False) -> Detector | None:
@@ -174,12 +197,13 @@ def load_detector(checkpoint: Path, *, threshold: float, batched: bool = False) 
 
     import rfdetr
 
+    _adopt_library_loggers()
     model_name, resolution, class_names = _checkpoint_metadata(checkpoint)
     model = getattr(rfdetr, model_name)(pretrain_weights=str(checkpoint), resolution=resolution)
     if not batched and hasattr(model, "inference"):
         try:
-            model.inference()
+            with _quiet_transformers_modeling():
+                model.inference()
         except Exception as error:  # noqa: BLE001
             logger.warning("compilation for inference skipped: %s", error)
-    _adopt_library_loggers()
     return Detector(model=model, class_names=class_names, threshold=threshold, batched=batched)

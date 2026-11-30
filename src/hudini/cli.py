@@ -121,7 +121,8 @@ def configure_logging(verbose: bool, quiet: bool) -> None:
     """Configure the root logger, and silence the warnings stream.
 
     Library warnings (``warnings.warn``) are suppressed unless
-    ``verbose``. Log records are not affected.
+    ``verbose``. So is httpx's INFO line for every request, which
+    huggingface_hub triggers. Other log records are not affected.
     """
     level = logging.DEBUG if verbose else logging.WARNING if quiet else logging.INFO
     logging.basicConfig(
@@ -129,6 +130,7 @@ def configure_logging(verbose: bool, quiet: bool) -> None:
     )
     if not verbose:
         warnings.filterwarnings("ignore")
+        logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def parse_command(args: argparse.Namespace) -> int:
