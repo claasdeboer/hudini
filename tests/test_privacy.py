@@ -298,3 +298,90 @@ class TestMaskPatches:
     def test_a_clean_log_gives_no_patches(self, make_log):
         log = make_log([(HARMLESS_TEXT,), ()])
         assert mask_patches(log, TEMPLATES) == []
+
+
+# A reading of the popup while it slides in: the name is in it, the
+# tail is not readable enough to match.
+GARBLED_TEXT = "cl. aas' prsct la9 enerqicv0rein5t. angewendet"
+ONE_OFF_TEXT = "claas' pr x1 q0 zz"
+
+
+def _texts(log: list[Observation]) -> list[str]:
+    return [
+        message.text
+        for obs in log
+        if isinstance(obs.value, PopupStack)
+        for message in obs.value.messages
+    ]
+
+
+class TestMaskPatchesBesideAMatch:
+    MASKED = f"{MASK_PREFIX}energy_preset_applied"
+
+    def test_the_garbled_text_does_not_match_on_its_own(self, make_log):
+        assert mask_patches(make_log([(GARBLED_TEXT,)]), TEMPLATES) == []
+
+    @pytest.mark.parametrize(
+        "seconds",
+        [
+            [(GARBLED_TEXT,), (PII_TEXT,), (PII_TEXT,)],
+            [(PII_TEXT,), (PII_TEXT,), (GARBLED_TEXT,)],
+        ],
+        ids=["before", "after"],
+    )
+    def test_a_garbled_reading_beside_a_match_is_masked(self, make_log, seconds):
+        log = make_log(seconds)
+        corrected = apply_patches(log, mask_patches(log, TEMPLATES))
+        assert _texts(corrected) == [self.MASKED] * 3
+
+    def test_a_reading_read_nowhere_else_is_masked_whatever_it_says(self, make_log):
+        log = make_log([(ONE_OFF_TEXT,), (PII_TEXT,)])
+        corrected = apply_patches(log, mask_patches(log, TEMPLATES))
+        assert _texts(corrected) == [self.MASKED] * 2
+
+    def test_garbled_readings_in_a_row_are_all_masked(self, make_log):
+        log = make_log([(ONE_OFF_TEXT,), (GARBLED_TEXT,), (PII_TEXT,)])
+        corrected = apply_patches(log, mask_patches(log, TEMPLATES))
+        assert _texts(corrected) == [self.MASKED] * 3
+
+    def test_another_popup_in_the_same_place_stays(self, make_log):
+        log = make_log([(HARMLESS_TEXT,), (HARMLESS_TEXT,), (PII_TEXT,), (HARMLESS_TEXT,)])
+        corrected = apply_patches(log, mask_patches(log, TEMPLATES))
+        assert _texts(corrected) == [HARMLESS_TEXT, HARMLESS_TEXT, self.MASKED, HARMLESS_TEXT]
+
+    def test_a_reading_in_another_place_stays(self, make_observation):
+        log = [
+            make_observation(
+                Signal.POPUPS,
+                PopupStack(messages=(PopupMessage(text=ONE_OFF_TEXT, box=OTHER_BOX),)),
+                key=(2,),
+                time_s=0.0,
+            ),
+            make_observation(
+                Signal.POPUPS,
+                PopupStack(messages=(PopupMessage(text=PII_TEXT, box=POPUP_BOX),)),
+                key=(2,),
+                time_s=1.0,
+                frame=1,
+            ),
+        ]
+        corrected = apply_patches(log, mask_patches(log, TEMPLATES))
+        assert _texts(corrected) == [ONE_OFF_TEXT, self.MASKED]
+
+    def test_a_reading_in_another_column_stays(self, make_observation):
+        stack = lambda text: PopupStack(messages=(PopupMessage(text=text, box=POPUP_BOX),))
+        log = [
+            make_observation(Signal.POPUPS, stack(ONE_OFF_TEXT), key=(1,), time_s=0.0),
+            make_observation(Signal.POPUPS, stack(PII_TEXT), key=(2,), time_s=1.0, frame=1),
+        ]
+        corrected = apply_patches(log, mask_patches(log, TEMPLATES))
+        assert _texts(corrected) == [ONE_OFF_TEXT, self.MASKED]
+
+    def test_a_reading_long_before_the_match_stays(self, make_observation):
+        stack = lambda text: PopupStack(messages=(PopupMessage(text=text, box=POPUP_BOX),))
+        log = [
+            make_observation(Signal.POPUPS, stack(ONE_OFF_TEXT), key=(2,), time_s=0.0),
+            make_observation(Signal.POPUPS, stack(PII_TEXT), key=(2,), time_s=30.0, frame=30),
+        ]
+        corrected = apply_patches(log, mask_patches(log, TEMPLATES))
+        assert _texts(corrected) == [ONE_OFF_TEXT, self.MASKED]

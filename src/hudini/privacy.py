@@ -22,6 +22,12 @@ from hudini.views import Patch, PatchAction
 
 MATCH_THRESHOLD = 80
 MIN_TAIL_LENGTH = 10
+# A reading beside a matched one, in its place: how far apart in time,
+# how much of the box shared, and how little likeness to the template
+# is enough (see _matched_messages).
+NEIGHBOUR_S = 2.0
+NEIGHBOUR_OVERLAP = 0.5
+NEIGHBOUR_THRESHOLD = 60
 MASK_PREFIX = "masked:"
 MASK_RULE = "privacy:mask"
 
@@ -304,6 +310,104 @@ def matched_texts(log: Iterable[Observation], finding: Finding) -> tuple[str, ..
     return tuple(texts)
 
 
+def _overlap(a: Box, b: Box) -> float:
+    """How much two boxes share: their intersection over their union."""
+    width = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
+    height = min(a.y + a.h, b.y + b.h) - max(a.y, b.y)
+    if width <= 0 or height <= 0:
+        return 0.0
+    shared = width * height
+    return shared / (a.w * a.h + b.w * b.h - shared)
+
+
+def _weak_match(text: str, template: PopupTemplate) -> bool:
+    """Whether a text resembles a template's tail at all. Enough next
+    to a reading that matched, never on its own."""
+    normalized = _normalize(text)
+    if len(normalized) < len(template.tail):
+        return False
+    return fuzz.partial_ratio(template.tail, normalized) >= NEIGHBOUR_THRESHOLD
+
+
+def _matched_messages(
+    log: Iterable[Observation], templates: tuple[PopupTemplate, ...]
+) -> list[tuple[Observation, list[PopupTemplate | None]]]:
+    """Every popup observation with, per message, the template that
+    names it sensitive or None.
+
+    A message is sensitive when its text matches a template. So is a
+    garbled reading of such a message: while a popup slides in or out,
+    the OCR reads it half drawn or through another popup, and that one
+    reading can score below the threshold with the name in it. Such a
+    reading stands in the popup observation directly before or after a
+    matched one, in the same column and in the place of the matched
+    message. It is taken as the same message when it resembles the
+    template at all, or when its text is read nowhere else in the
+    column: a different popup in that place is read again and again
+    with one text, a reading in between is not.
+    """
+    marked = [
+        (
+            obs,
+            [
+                (_best_match(message.text, templates) or (None,))[0]
+                for message in obs.value.messages
+            ],
+        )
+        for obs in log
+        if obs.signal is Signal.POPUPS and isinstance(obs.value, PopupStack)
+    ]
+    columns: dict[tuple, list[int]] = {}
+    for index, (obs, _found) in enumerate(marked):
+        columns.setdefault(obs.key, []).append(index)
+    for indices in columns.values():
+        direct = {index for index in indices if any(marked[index][1])}
+        if not direct:
+            continue
+        # Where each text of the column is read, as positions in it.
+        read_at: dict[str, set[int]] = {}
+        for position, index in enumerate(indices):
+            for message in marked[index][0].value.messages:
+                read_at.setdefault(message.text, set()).add(position)
+        beside = {
+            position + step
+            for position, index in enumerate(indices)
+            if index in direct
+            for step in (-1, 0, 1)
+        }
+        # A reading taken as the same message can have such a reading
+        # beside it in turn; go on until nothing more is found.
+        frontier = [position for position, index in enumerate(indices) if index in direct]
+        while frontier:
+            position = frontier.pop()
+            obs, found = marked[indices[position]]
+            for step in (-1, 1):
+                other = position + step
+                if not 0 <= other < len(indices):
+                    continue
+                neighbour, neighbour_found = marked[indices[other]]
+                if abs(neighbour.time_s - obs.time_s) > NEIGHBOUR_S:
+                    continue
+                changed = False
+                for at, message in enumerate(neighbour.value.messages):
+                    if neighbour_found[at] is not None:
+                        continue
+                    for template, source in zip(found, obs.value.messages, strict=True):
+                        if (
+                            template is None
+                            or _overlap(message.box, source.box) < NEIGHBOUR_OVERLAP
+                        ):
+                            continue
+                        if _weak_match(message.text, template) or read_at[message.text] <= beside:
+                            neighbour_found[at] = template
+                            changed = True
+                            break
+                if changed:
+                    frontier.append(other)
+                    beside.update((other - 1, other, other + 1))
+    return marked
+
+
 def mask_patches(log: Iterable[Observation], templates: tuple[PopupTemplate, ...]) -> list[Patch]:
     """Point patches that mask every matched popup text.
 
@@ -312,23 +416,20 @@ def mask_patches(log: Iterable[Observation], templates: tuple[PopupTemplate, ...
     sensitive popup was there without showing what it said. Compute the
     patches over the log the views will read, after the corrections, so
     a gap fill cannot reintroduce raw text.
+
+    A garbled reading of a matched popup, directly before or after it
+    in its place, is masked as well (see :func:`_matched_messages`).
     """
     patches: list[Patch] = []
-    for obs in log:
-        if obs.signal is not Signal.POPUPS or not isinstance(obs.value, PopupStack):
+    for obs, found in _matched_messages(log, templates):
+        if not any(found):
             continue
-        masked: list[PopupMessage] = []
-        touched = False
-        for message in obs.value.messages:
-            best = _best_match(message.text, templates)
-            if best is None:
-                masked.append(message)
-                continue
-            template, _score = best
-            masked.append(PopupMessage(text=f"{MASK_PREFIX}{template.id}", box=message.box))
-            touched = True
-        if not touched:
-            continue
+        masked = tuple(
+            message
+            if template is None
+            else PopupMessage(text=f"{MASK_PREFIX}{template.id}", box=message.box)
+            for message, template in zip(obs.value.messages, found, strict=True)
+        )
         patches.append(
             Patch(
                 signal=Signal.POPUPS,
@@ -337,7 +438,7 @@ def mask_patches(log: Iterable[Observation], templates: tuple[PopupTemplate, ...
                 end_s=obs.time_s,
                 action=PatchAction.SET,
                 by=MASK_RULE,
-                value=PopupStack(messages=tuple(masked)),
+                value=PopupStack(messages=masked),
             )
         )
     return patches
