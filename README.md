@@ -1,224 +1,248 @@
-# hudini
+<p align="center">
+  <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/logo.svg" alt="hudini logo" width="96" height="96" />
+</p>
 
-[![arXiv](https://img.shields.io/badge/arXiv-2612.30969-b31b1b)](https://arxiv.org/abs/2612.30969)
-[![PyPI](https://img.shields.io/pypi/v/hudini?color=2a78d6)](https://pypi.org/project/hudini/)
-[![Checkpoints](https://img.shields.io/badge/%F0%9F%A4%97%20checkpoints-nct--tso%2Fhudini-ffd21e)](https://huggingface.co/nct-tso/hudini)
-[![Annotations](https://img.shields.io/badge/%F0%9F%A4%97%20annotations-nct--tso%2Fhudini--annotations-ffd21e)](https://huggingface.co/datasets/nct-tso/hudini-annotations)
-[![License](https://img.shields.io/badge/license-Apache--2.0-2a78d6)](https://github.com/claasdeboer/hudini/blob/main/LICENSE)
+<h1 align="center">hudini</h1>
 
-A UI/HUD parser for the da Vinci Xi.
+<p align="center">
+  <a href="https://arxiv.org/abs/2612.30969"><img src="https://img.shields.io/badge/arXiv-2612.30969-3d85e8" alt="arXiv" /></a>
+  <a href="https://pypi.org/project/hudini/"><img src="https://img.shields.io/pypi/v/hudini?color=3d85e8" alt="PyPI" /></a>
+  <a href="https://huggingface.co/nct-tso/hudini"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20checkpoints-nct--tso%2Fhudini-3d85e8" alt="Model checkpoints on Hugging Face" /></a>
+  <a href="https://huggingface.co/datasets/nct-tso/hudini-annotations"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20dataset-nct--tso%2Fhudini--annotations-3d85e8" alt="Annotations on Hugging Face" /></a>
+  <a href="https://github.com/claasdeboer/hudini/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3d85e8" alt="License" /></a>
+</p>
 
-hudini extracts system state from the da Vinci Xi user interface embedded in surgical video and turns it into a timestamped event log.
-It recovers mounted instruments, surgeon-controlled arms, energy pedal presses, off-screen indicators, tool association indicators and UI text - from video alone.
+<p align="center">A UI/HUD parser for the da Vinci Xi.</p>
 
-With hudini you can:
+<img width="100%" alt="The hudini archive browser on the SurgVU dataset: a search for stapler firings, the summary of one video, its timeline playing at a firing, and a zoom into the timeline" src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/hero.webp" />
 
-- label video with the instrument on each arm and its time under surgeon
-  control, without manual annotation
-- search a video archive for every stapler firing, coagulation, vessel
-  sealing, and any other pedal-triggered action
-- mask the HUD before training to avoid shortcut learning
-- screen for popups that leak the surgeon's account name before sharing
-  a recording
+<p align="center"><sub>The archive browser on public footage of the <a href="https://arxiv.org/abs/2501.09209">SurgVU dataset</a>, <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>.</sub></p>
 
-> [!NOTE]
-> hudini requires the HUD to be visible in the recording. The HUD can lag
-> the device by its rendering latency. The instrument catalogs cover the
-> English and German system locales.
-
-![The instrument timeline of one SurgVU video, recovered by hudini](https://raw.githubusercontent.com/claasdeboer/hudini/main/.github/timeline.png)
-
-*The instrument timeline of one SurgVU video, recovered by hudini. Each
-row is one arm. The color shows the instrument class. Saturated color
-marks the time under surgeon control. Ticks mark pedal presses.*
-
-## Quick start
+hudini reads the interface that the da Vinci Xi draws over the endoscope
+view. From the video alone, it records which instrument is on each arm,
+which arms the surgeon controls, each energy pedal press, and the
+messages on screen, all with their time in the video. Use it to label
+surgical video without manual annotation, to find events such as stapler
+firings across an archive, to mask the interface before you train a
+model, or to check recordings for surgeon names before you share them.
+To parse a video, run:
 
 ```bash
-uv tool install "hudini[rfdetr]"
-
-hudini fetch
 hudini parse video.mp4
-hudini timeline video.hudini.jsonl.gz    
 ```
 
-`hudini parse` writes one compressed observation log. `hudini timeline`
-turns the log into a self-contained HTML page. Open the page in a
-browser. If the video is in the same folder, the page plays it at the
-selected time.
+> [!NOTE]
+> hudini needs the interface to be visible in the recording. The
+> interface can lag the robot state by its rendering latency. The
+> instrument catalogs cover the English and the German interface.
 
-No Xi video at hand? Try hudini on a public sample from [Open-H-Embodiment](https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-Open-H-Embodiment):
+<details>
+<summary>Try it on a public Xi recording</summary>
+
+Download a da Vinci Xi recording from the public
+[Open-H-Embodiment](https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-Open-H-Embodiment)
+dataset and parse it:
 
 ```bash
 curl -LO https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-Open-H-Embodiment/resolve/main/Surgical/utenn/surgical_video_datasets/videos/chunk-000/observation.images.color/episode_000009.mp4
 hudini parse episode_000009.mp4
-hudini timeline episode_000009.hudini.jsonl.gz
 ```
 
-## What hudini extracts
+</details>
 
-| Signal | Output | Method |
-|---|---|---|
-| `status` | arm status: under surgeon control, inactive, or warning | color rule, CNN for the endoscope pod |
-| `arm` | the arm digit, 1 to 4 | CNN |
-| `instrument` | the mounted instrument, matched to the catalog | OCR, catalog match |
-| `pedals` | yellow and blue pedal presses | color rule |
-| `pedal_label` | the action of a press (CUT, COAG, ...) | catalog, OCR when necessary |
-| `laser` | the Firefly laser readout | color rule |
-| `popups`, `banner` | the message text of each column, the system banner | OCR |
-| `offscreen` | off-screen indicator bars, with state and arm | RF-DETR, CNN |
-| `tool_association` | tool-association badges, with arm | RF-DETR |
+## Installation
 
-Every observation carries a timestamp and a confidence score. The
-layout, the popups, and the detected indicators also carry their
-bounding boxes in frame coordinates.
-
-## Output
-
-A parse writes one file, the observation log `<video>.hudini.jsonl.gz`.
-Everything else is a view of this log, computed when you read it:
-
-- **timeline**: a self-contained HTML page with the video and the
-  intervals of each arm (`hudini timeline`)
-- **frame view**: the state at each sampled frame, for comparison with
-  frame-level labels (`hudini timeline --frames`). The rate of the
-  layout signal decides which frames are sampled.
-- **interval view**: the runs of each lane, for example instrument
-  presence and time under surgeon control (the data that the timeline
-  shows)
-
-The views apply the correction rules of the run as patches on top of
-the log. The log itself never changes. To print the state at one
-moment:
+hudini needs Python 3.12 or newer. A GPU makes parsing faster.
 
 ```bash
-hudini query video.hudini.jsonl.gz --at 98:23
+# With uv.
+uv tool install "hudini[rfdetr]"
+
+# With pip.
+pip install "hudini[rfdetr]"
+
+# The newest code, from GitHub.
+uv tool install "hudini[rfdetr] @ git+https://github.com/claasdeboer/hudini"
 ```
 
-### Log format
+The `rfdetr` extra is optional. Without it (`uv tool install hudini`),
+hudini reads every signal except `offscreen` and `tool_association`.
+hudini downloads its model weights from
+[nct-tso/hudini](https://huggingface.co/nct-tso/hudini) on first use.
 
-The log stores observations, not one complete record for each frame.
-Each line records one reading of one signal:
+## Browse an archive
+
+To search and watch a folder of parsed videos, run:
+
+```bash
+hudini serve videos/
+```
+
+hudini opens the archive browser in your web browser. The archive page
+lists every video with a small timeline of its instruments and pedal
+presses. Filter the list by instrument or pedal in the side bar, or
+search for events across all videos, for example `pedal:fire` for every
+stapler firing. Click a video to watch it next to its timeline and its
+list of events. Click an event to jump to it. Both pages have keyboard
+shortcuts. Press `?` to see them.
+
+## Check recordings for names before sharing
+
+> [!WARNING]
+> A Xi recording can show the surgeon's name. If a user applies an energy
+> preset of the ERBE VIO dV 2.0 energy generator, the Xi shows a popup
+> with the account name of that user. This name is often the real name of
+> the surgeon. Thus anyone who sees the popup can identify the surgeon,
+> even if you removed all other personal data from the recording.
+
+Before you share a recording, find these popups:
+
+```bash
+hudini screen video.mp4
+```
+
+hudini lists each popup with its time and its bounding box. Black out
+the popup, and keep the rest of the frame.
+
+## Reference
+
+<details>
+<summary>Commands</summary>
+
+Add `--help` to any command to see its options.
+
+| Command | Use it to |
+|---|---|
+| `hudini parse video.mp4` | parse a video into its observation log |
+| `hudini timeline log` | write a self-contained HTML timeline, and with `--frames` one row per sampled frame |
+| `hudini query log --at 98:23` | print the state at one moment, as JSON |
+| `hudini serve folder/` | open the archive browser for the logs in a folder |
+| `hudini index folder/` | build or refresh the index, so that `serve` starts at once |
+| `hudini screen video.mp4` | find the popups that show an account name |
+| `hudini frame image.png` | parse one image, as JSON |
+| `hudini catalog --locale de` | list the known instruments and pedal actions |
+| `hudini fetch` | download the model checkpoints in advance |
+
+```bash
+hudini parse video.mp4 --signals pedals   # one signal, and the signals it needs
+hudini parse video.mp4 --rate pedals=30   # one signal at 30 readings per second
+hudini parse video.mp4 --fast             # lower rates for every signal
+```
+
+</details>
+
+<details>
+<summary>Signals</summary>
+
+hudini reads these signals from the interface.
+
+<img width="100%" alt="A sketch of the Xi layout: the banner at the top, the four pods at the bottom (the endoscope pod is slightly taller), a popup above a pod, an off-screen indicator at the edge, and a tool-association badge in the image." src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/interface.svg" />
+
+In the pod of each arm, at the bottom of the screen:
+
+| Signal | Example | Value |
+|---|---|---|
+| `instrument`<br>the mounted instrument, matched to the catalog | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/instrument.png" alt="SUREFORM 60 (BLUE)" width="189" /> | `sureform 60`<br>reload `blue` |
+| `pedals`<br>presses of the yellow and the blue pedal | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/pedals_yellow.png" alt="the yellow pedal pressed" width="91" /><br><img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/pedals_blue.png" alt="the blue pedal pressed" width="91" /> | `pressed`<br>`pressed` |
+| `pedal_label`<br>the action of each pedal | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/pedal_label.png" alt="FIRE and CLAMP" width="91" /> | `fire`<br>`clamp` |
+| `laser`<br>whether the Firefly laser is on | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/laser_on.png" alt="LASER ON" width="96" /><br><img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/laser_off.png" alt="LASER OFF" width="96" /> | `on`<br>`off` |
+| `arm`<br>the arm number, 1 to 4 | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/arm_1.png" alt="arm 1" width="58" /> <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/arm_2.png" alt="arm 2" width="58" /> <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/arm_3.png" alt="arm 3" width="58" /> <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/arm_4.png" alt="arm 4" width="58" /> | `1` `2` `3` `4` |
+| `status`<br>whether an arm is under surgeon control, inactive, or in warning | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/status_active.png" alt="arm 1 under surgeon control" width="60" /><br><img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/status_inactive.png" alt="arm 4 inactive" width="60" /> | `active`<br>`inactive` |
+
+In the popups and the banner:
+
+| Signal | Example | Value |
+|---|---|---|
+| `popups`<br>the messages above each pod | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/popups.png" alt="READY TO FIRE" width="333" /> | `ready to fire` |
+| `banner`<br>the system banner at the top | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/banner.png" alt="TRAINING INSTRUMENT -- NOT FOR HUMAN USE" width="540" /> | `training instrument -- not for human use` |
+
+In the indicators over the endoscope view:
+
+| Signal | Example | Value |
+|---|---|---|
+| `offscreen`<br>the indicators of instruments out of view | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/offscreen_inactive.png" alt="arm 4 out of view, inactive" width="238" /><br><img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/offscreen_active.png" alt="arm 3 out of view, under control" width="375" /> | `inactive`<br>`active` |
+| `tool_association`<br>the badges that pair an arm with a hand control | <img src="https://raw.githubusercontent.com/claasdeboer/hudini/v0.2.0/.github/signals/tool_association.png" alt="arm 1, left hand" width="111" /> | `1` |
+
+Color rules read the status, the pedals and the laser. CNNs read the arm
+digits and the status of the endoscope arm. OCR reads the text, and
+RF-DETR finds the indicators. The pedal actions come from the catalog,
+with OCR when needed. Every reading has a timestamp and a score. The
+layout, the popups and the indicators also have their bounding boxes.
+The examples are cutouts from public footage of the [SurgVU
+dataset](https://arxiv.org/abs/2501.09209), [CC BY-NC-SA
+4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), cropped and
+scaled.
+
+</details>
+
+<details>
+<summary>Output and log format</summary>
+
+hudini writes one file per video, the observation log `<video>.hudini.jsonl.gz`.
+Each line is one reading of one signal:
 
 ```json
-{
-  "t": 98.4,
-  "f": 2952,
-  "s": "pedals",
-  "k": [2, "blue"],
-  "v": {"type": "press", "pressed": true},
-  "c": 0.99
-}
+{"t": 98.4, "f": 2952, "s": "pedals", "k": [2, "blue"], "v": {"type": "press", "pressed": true}, "c": 0.99}
 ```
 
 | Field | Meaning |
 |---|---|
 | `t` | video time in seconds |
-| `f` | frame index |
+| `f` | frame number |
 | `s` | signal |
 | `k` | key of the reading, here arm 2 and the blue pedal |
 | `v` | value, `null` clears the key |
 | `c` | confidence |
 
-The first line is the header with the run configuration, and the last
-line is the footer. The file is gzip JSONL, one object per line, so any
-JSON lines tool can read it:
+The first line holds the run settings, and the last line a summary. You
+can read the file with any tool for JSON lines, for example `zcat
+video.hudini.jsonl.gz | head -1 | jq .signals`.
 
-```bash
-zcat video.hudini.jsonl.gz | head -1 | jq .signals
-zcat video.hudini.jsonl.gz | grep '"s":"pedals"' | head -3
-```
-
-## Screening recordings for identifying information
-
-When a user applies an energy preset, the Xi shows a popup with that
-user's account name. If this is the real name of the surgeon, the
-recording identifies the surgeon. `hudini screen` finds these popups in
-a video or in a stored log. It reports each episode with the bounding
-box of the popup, so you can redact the popup and keep the rest of the
-frame.
-
-```bash
-hudini screen video.mp4
-hudini screen video.hudini.jsonl.gz --json
-```
-
-## Installation
-
-hudini is on [PyPI](https://pypi.org/project/hudini/). It needs
-Python 3.12 or newer. A GPU makes parsing faster.
-
-```bash
-uv tool install "hudini[rfdetr]"
-```
-
-or, with pip, in a virtual environment:
-
-```bash
-pip install "hudini[rfdetr]"
-```
-
-To use the newest unreleased code instead, install from GitHub:
-
-```bash
-uv tool install "hudini[rfdetr] @ git+https://github.com/claasdeboer/hudini"
-```
-
-The `[rfdetr]` extra installs the two indicator detectors. Without it,
-hudini reads every signal except `offscreen` and `tool_association`.
-Skip the extra if you do not need these two signals.
-
-The model weights are not in the package. hudini downloads them from
-[nct-tso/hudini](https://huggingface.co/nct-tso/hudini) at a pinned
-revision on first use. To download them in advance:
-
-```bash
-hudini fetch
-```
-
-<details>
-<summary>OpenCV dependency note</summary>
-
-`paddleocr` pins `opencv-contrib-python==4.10`. This pin installs a
-second `cv2` next to `opencv-python-headless`. This is an upstream
-issue in `paddlex`. The parser runs with both installed.
+The timeline, the frame view (one row per sampled frame, to compare with
+frame labels) and the interval view (the runs of each lane) come from
+the log when you read it. hudini applies the correction rules of the run
+to these views, on top of the log. The log itself never changes.
 
 </details>
 
-## Commands
+<details>
+<summary>Archive index</summary>
 
-| Command | Description |
-|---|---|
-| `hudini parse video.mp4` | parse a video into its observation log |
-| `hudini timeline log` | build a self-contained HTML timeline (`--frames` also writes the per-frame export) |
-| `hudini query log --at 98:23` | print the state at one moment, as JSON |
-| `hudini serve folder/` | serve an overview of the logs in a folder |
-| `hudini screen video.mp4` | find the popups that show an account name |
-| `hudini frame image.png` | parse one image, JSON to stdout |
-| `hudini catalog --locale de` | list the known instruments and pedal actions |
-| `hudini fetch` | download the model checkpoints |
+hudini keeps an index of each folder that you serve, so the archive
+browser opens at once, even for thousands of logs. hudini never changes
+the folder to index it.
 
-Options of `hudini parse`:
+The index is one file per folder, readable only by you, in your own
+cache: `~/.cache/hudini/` on Linux, `~/Library/Caches/hudini/` on macOS,
+`%LOCALAPPDATA%\hudini\` on Windows. Set `HUDINI_CACHE_DIR` to use
+another folder, or add `--index FILE` to use another file.
 
-```bash
-hudini parse video.mp4 --signals pedals      # one signal, its dependencies enable themselves
-hudini parse video.mp4 --rate pedals=30      # sample one signal at 30 fps
-hudini parse video.mp4 --fast                # lower sampling rates for every signal
-```
+At each start, hudini shows the indexed list at once, then reads only
+the logs that are new or changed. Run `hudini index folder/` to do this
+ahead of time, and add `--rebuild` to read every log again.
 
-## Python API
+The index lists every log in the folder and its subfolders. hudini
+follows links to log files, but not links to folders. A log that hudini
+cannot read, for example a damaged one, is named in the side bar with
+the reason. If the folder goes out of reach, the list of the last scan
+stays.
 
-Parse from Python:
+To delete the index, delete the file, or the whole `hudini` folder in
+your cache. hudini builds it again at the next start. Add `--no-index`
+to run without one.
+
+</details>
+
+<details>
+<summary>Python API</summary>
+
+Parse a video, then read a stored log without loading the models:
 
 ```python
 from hudini.parser import Parser
 
-parser = Parser()                          # loads every model once
-log = parser.parse_video("video.mp4")      # writes the log and returns it
+log = Parser().parse_video("video.mp4")   # loads the models, writes the log, returns it
 ```
-
-A stored log opens without the models. The views take the log, the
-correction patches of the run, and the catalog:
 
 ```python
 from hudini.catalog import Catalog
@@ -230,10 +254,15 @@ log = load("video.hudini.jsonl.gz")
 catalog = Catalog.load()
 patches = correct(log, rules_from_settings(log.header.corrections), catalog)
 records = frame_view(log, patches, catalog)       # one dict for each sampled frame
-intervals = interval_view(log, patches, catalog)  # the temporal runs of each arm and lane
+intervals = interval_view(log, patches, catalog)  # the runs of each arm and lane
 ```
 
-## Development
+</details>
+
+<details>
+<summary>Development</summary>
+
+Set up a checkout and run the checks:
 
 ```bash
 git clone https://github.com/claasdeboer/hudini && cd hudini
@@ -243,11 +272,17 @@ uv run ruff check src/ tests/
 uv run ty check src/hudini/
 ```
 
-## Citation
+`paddleocr` needs `opencv-contrib-python==4.10`, so you get a second
+`cv2` next to `opencv-python-headless`. hudini runs with both.
 
-hudini is accepted at AE-CAI @ MICCAI 2026 and will appear in Healthcare
-Technology Letters. Until then, please cite the
-[preprint](https://arxiv.org/abs/2612.30969):
+</details>
+
+## Cite hudini
+
+If you use hudini, its outputs, its model checkpoints or its annotations
+in your work, or build on it, please cite the paper. It is accepted at
+AE-CAI @ MICCAI 2026 and will appear in Healthcare Technology Letters.
+Until then, cite the [preprint](https://arxiv.org/abs/2612.30969):
 
 ```bibtex
 @article{deboer2026hudini,
@@ -258,10 +293,3 @@ Technology Letters. Until then, please cite the
   year    = {2026}
 }
 ```
-
-The interface annotations for DSAD, hSDB-instrument, and SurgVU are in
-[nct-tso/hudini-annotations](https://huggingface.co/datasets/nct-tso/hudini-annotations).
-
-## License
-
-Apache-2.0.

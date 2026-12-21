@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-60 0 990 478" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#222">
+  <!-- The layout of the da Vinci Xi interface over the 5:4 endoscope image. -->
+  <defs><pattern id="stripes" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="10" fill="#222"/></pattern></defs>
+  <rect x="-60" width="990" height="478" rx="14" fill="#fff"/>
+  <rect x="200" y="24" width="480" height="384" fill="none" stroke="#222" stroke-width="2"/>
+  <rect x="206" y="30" width="468" height="20" rx="2" fill="none" stroke="#222" stroke-width="2"/>
+  <rect x="206.0" y="374" width="112.5" height="28" rx="2" fill="none" stroke="#222" stroke-width="2"/>
+  <rect x="324.5" y="367" width="112.5" height="35" rx="2" fill="none" stroke="#222" stroke-width="2"/>
+  <rect x="443.0" y="374" width="112.5" height="28" rx="2" fill="none" stroke="#222" stroke-width="2"/>
+  <rect x="561.5" y="374" width="112.5" height="28" rx="2" fill="none" stroke="#222" stroke-width="2"/>
+  <rect x="443.0" y="338" width="112.5" height="30" rx="2" fill="none" stroke="#222" stroke-width="2"/>
+  <path d="M572 54.0 H674.0 V126 H662.0 V66.0 H572 Z" fill="url(#stripes)" stroke="#222" stroke-width="1.5"/>
+  <circle cx="372.8" cy="185.3" r="16" fill="none" stroke="#222" stroke-width="2"/>
+  <circle cx="355.8" cy="196.3" r="8" fill="#fff" stroke="#222" stroke-width="2"/>
+  <path d="M168 40.0 L206.0 40.0" fill="none" stroke="#222" stroke-width="1.2"/>
+  <text x="160" y="46.0" text-anchor="end">banner</text>
+  <path d="M168 196.3 L347.8 196.3" fill="none" stroke="#222" stroke-width="1.2"/>
+  <text x="160" y="202.3" text-anchor="end">tool-association badge</text>
+  <path d="M168 327.0 L358.2 367.0" fill="none" stroke="#222" stroke-width="1.2"/>
+  <text x="160" y="333.0" text-anchor="end">endoscope pod</text>
+  <path d="M712 100.0 L674.0 100.0" fill="none" stroke="#222" stroke-width="1.2"/>
+  <text x="720" y="106.0">off-screen indicator</text>
+  <path d="M712 353.0 L555.5 353.0" fill="none" stroke="#222" stroke-width="1.2"/>
+  <text x="720" y="359.0">popup</text>
+  <path d="M206.0 412 V418 H674.0 V412 M440.0 418 V430" fill="none" stroke="#222" stroke-width="1.2"/>
+  <text x="440.0" y="452" text-anchor="middle">pods</text>
+</svg>
