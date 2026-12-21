@@ -1,13 +1,14 @@
 """Declares, loads, and reads the sensors.
 
-A sensor is four things: facts (:class:`SensorSpec`), loading
-(``build``), where to look (``plan``), and what is there (``read``).
-``plan`` cuts its own crops from the frame, and ``read`` returns one
-:class:`Result` per task, by position. The ``after`` edges of the specs
-form the scheduling graph. :func:`topological_levels`,
-:func:`execution_levels`, and :func:`dependency_closure` answer its
-questions. The registry rejects an invalid declaration at import. This
-module imports torch.
+A sensor has four parts: facts (:class:`SensorSpec`), loading (``build``),
+where to look (``plan``), and what is there (``read``). ``plan`` cuts its own
+crops from the frame. ``read`` returns one :class:`Result` for each task, by
+position.
+
+The ``after`` edges of the specs make the scheduling graph.
+:func:`topological_levels`, :func:`execution_levels`, and
+:func:`dependency_closure` answer the questions about this graph. The registry
+rejects an invalid declaration at import. This module imports torch.
 """
 
 from collections.abc import Callable, Iterator, Mapping
@@ -83,13 +84,14 @@ PEDAL_SECTION_START_FRAC = 0.74
 
 @dataclass(frozen=True, slots=True)
 class Checkpoint:
-    """Weights that exist because one sensor exists.
+    """A checkpoint that exists because one sensor exists.
 
     Attributes:
         name: the ``--model NAME=PATH`` token and the header key.
         file: the file name in the checkpoint repository.
-        reports_threshold: whether the run's detector threshold shapes this
-            checkpoint's behavior, so the header records it.
+        reports_threshold: whether the detector threshold of the parser changes
+            the behavior of this checkpoint. If it does, the header records the
+            threshold.
     """
 
     name: str
@@ -99,21 +101,25 @@ class Checkpoint:
 
 @dataclass(frozen=True, slots=True)
 class SensorSpec:
-    """One sensor's declared facts.
+    """The declared facts of one sensor.
 
     Attributes:
-        payload: the value struct this sensor emits.
-        rate: frames per second past which reading more buys nothing.
-        thrift_rate: the same sensor's ``--fast`` rate.
-        greedy: read on every decoded frame; ``rate`` only sets the decode
-            floor.
-        after: the signals this sensor's ``plan`` needs from the same frame.
-        wake: an off-cadence read condition on this frame and the last one.
-        requires: the shared engines ``build`` takes from :class:`Engines`.
-        corrections: this sensor's declared correction rules, in order.
+        payload: the value struct that this sensor emits.
+        rate: the highest useful rate, in frames per second. More reads give no
+            more information.
+        thrift_rate: the ``--fast`` rate of this sensor.
+        greedy: if True, the sensor reads on all decoded frames. Then ``rate``
+            sets only the minimum decode rate.
+        after: the signals that the ``plan`` of this sensor needs from the same
+            frame.
+        wake: a condition on this frame and the previous frame that starts a
+            read out of cadence.
+        requires: the shared engines that ``build`` takes from
+            :class:`Engines`.
+        corrections: the declared correction rules of this sensor, in order.
 
     Raises:
-        ValueError: a rate that is not positive, or a thrift rate above the
+        ValueError: a rate is not positive, or a thrift rate is more than the
             rate.
     """
 
@@ -136,7 +142,8 @@ class SensorSpec:
 
 
 class Crop(NamedTuple):
-    """Located pixels: an RGB copy and the full-frame box it came from."""
+    """Located pixels: an RGB copy and the full-frame box that it comes
+    from."""
 
     rgb: np.ndarray
     box: Box
@@ -148,13 +155,13 @@ class Crop(NamedTuple):
 
 
 class Task(NamedTuple):
-    """One reading to make.
+    """One reading that a sensor must make.
 
     Attributes:
         key: exactly the observation key.
-        crops: the located crops the reading needs, zero for a reading a
-            sensor can answer from geometry alone.
-        context: sensor-private facts for ``read``.
+        crops: the located crops that the reading needs. If a sensor can give
+            the reading from the geometry alone, there are zero crops.
+        context: the private facts of the sensor for ``read``.
     """
 
     key: tuple
@@ -164,11 +171,11 @@ class Task(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class Result:
-    """One task's reading: a value with a score.
+    """The reading of one task: a value with a score.
 
-    ``Result.absent()`` is a confirmed absence and clears the key; a read
-    that returns None instead of a Result could not tell, and the key
-    holds.
+    ``Result.absent()`` is a definite absence and clears the key. If a read
+    returns None instead of a Result, the sensor cannot decide, and the key
+    keeps its value.
     """
 
     value: Value | None
@@ -176,13 +183,13 @@ class Result:
 
     @classmethod
     def absent(cls) -> "Result":
-        """The reading that found nothing there."""
+        """The reading when the sensor finds nothing there."""
         return cls(value=None, score=0.0)
 
 
 @dataclass(frozen=True, slots=True)
 class Engines:
-    """The shared engine instances sensors build against."""
+    """The shared engine instances that the sensors build against."""
 
     catalog: Catalog
     ocr: OCREngine | None = None
@@ -190,7 +197,7 @@ class Engines:
 
 @dataclass(frozen=True, slots=True)
 class LoadConfig:
-    """Load-time facts each sensor reads while building."""
+    """The load-time facts that each sensor reads when it builds."""
 
     device: str = "cpu"
     detector_threshold: float = 0.5
@@ -199,27 +206,27 @@ class LoadConfig:
 
 
 class Sensor(Protocol):
-    """One sensor. The class declares, the instance reads."""
+    """One sensor. The class declares the facts, and the instance reads."""
 
     spec: ClassVar[SensorSpec]
 
     @classmethod
     def build(cls, engines: Engines, config: LoadConfig) -> "Sensor | None":
-        """A loaded instance, or None when something it needs is missing."""
+        """A loaded instance, or None when something that it needs is
+        missing."""
         ...
 
     def plan(self, fs: FrameState, rgb: np.ndarray) -> list[Task]:
-        """The readings this sensor wants from this frame."""
+        """The readings that this sensor wants from this frame."""
         ...
 
     def read(self, tasks: list[Task]) -> list[Result | None]:
-        """One result per task, by position."""
+        """One result for each task, by position."""
         ...
 
 
 def pods_with_box(fs: FrameState) -> Iterator[tuple[PodGeometry, Box]]:
-    """The pods whose status bar segmented, each with its box: the ones a
-    sensor can crop."""
+    """The pods that have a box, each with its box."""
     geometry = fs.geometry
     if geometry is None:
         return
@@ -229,16 +236,21 @@ def pods_with_box(fs: FrameState) -> Iterator[tuple[PodGeometry, Box]]:
 
 
 def wake_on_popup_change(current: FrameState, previous: FrameState | None) -> bool:
-    """The popup sensor's wake: a column's popup count moved between two
-    parsed frames."""
+    """The wake of the popup sensor: the popup count of a column changes
+    between frames.
+
+    The two frames are parsed frames.
+    """
     if previous is None or current.geometry is None or previous.geometry is None:
         return False
     return current.geometry.popup_counts != previous.geometry.popup_counts
 
 
 def wake_on_new_banner(current: FrameState, previous: FrameState | None) -> bool:
-    """The banner sensor's wake: a banner is on screen that was not there
-    a frame ago."""
+    """The wake of the banner sensor: a banner is on the screen.
+
+    The banner was not on the previous frame.
+    """
     geometry = current.geometry
     if geometry is None or geometry.banner is None:
         return False
@@ -249,9 +261,10 @@ def wake_on_new_banner(current: FrameState, previous: FrameState | None) -> bool
 class LayoutSensor:
     """Pixels to geometry, at level 0.
 
-    The session feeds it directly: one task per frame whose crop is the
-    full frame and whose context holds the cached region, or None to
-    re-detect. An absent result means the frame parsed no UI.
+    The session gives the tasks to this sensor directly, with one task for each
+    frame. The crop of the task is the full frame. Its context holds the cached
+    region, or None to find the region again. An absent result means that the
+    frame has no parseable interface.
     """
 
     spec: ClassVar[SensorSpec] = SensorSpec(
@@ -289,7 +302,7 @@ class LayoutSensor:
 
 
 class StatusSensor:
-    """Active / inactive / warning per pod."""
+    """Active, inactive, or warning for each pod."""
 
     spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.STATUS,
@@ -330,8 +343,8 @@ class StatusSensor:
                 status, score = classify_instrument_status(crop)
                 results[index] = Result(value=PodStatus(status=status), score=score)
                 continue
-            # The camera pod renders warning like instrument pods, and the
-            # binary CNN cannot say "warning", so the rule goes first.
+            # The binary camera CNN cannot say "warning", so the HSV rule
+            # goes first.
             warning = warning_score(crop)
             if warning is not None:
                 results[index] = Result(value=PodStatus(status=Status.WARNING), score=warning)
@@ -346,7 +359,8 @@ class StatusSensor:
 
 
 class ArmSensor:
-    """The arm digit 1-4 in a pod's left circle, camera pods included."""
+    """The arm digit 1-4 in the left circle of a pod, also for the camera
+    pods."""
 
     spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.ARM,
@@ -383,12 +397,13 @@ class ArmSensor:
 
 
 class InstrumentSensor:
-    """The mounted instrument, OCR'd off the pod and matched to the catalog.
+    """The mounted instrument, from the OCR of the pod and a match to the
+    catalog.
 
-    Both crops drop the arm circle; the wide one keeps the pedal section,
-    the narrow one stops before it. The pass with the better catalog match
-    wins. A matched read updates, an empty pod clears, and unmatched text
-    holds.
+    The two crops do not include the arm circle. The wide crop includes the
+    pedal section. The narrow crop stops before the pedal section. The pass
+    with the better catalog match gives the result. A matched read updates the
+    key, an empty pod clears it, and unmatched text keeps its value.
     """
 
     spec: ClassVar[SensorSpec] = SensorSpec(
@@ -448,7 +463,7 @@ class InstrumentSensor:
                     )
                 )
             elif wide_read.text or narrow_read.text:
-                # Text neither window could match says nothing; hold.
+                # Text neither window could match says nothing, so hold.
                 results.append(None)
             else:
                 results.append(Result.absent())
@@ -496,8 +511,11 @@ class PedalsSensor:
 
 
 class PedalLabelSensor:
-    """The action label of a pressed pedal, read only when the catalog
-    cannot name the action itself."""
+    """The action label of a pressed pedal.
+
+    The sensor reads the label only when the catalog cannot name the action
+    itself.
+    """
 
     spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.PEDAL_LABEL,
@@ -561,7 +579,8 @@ class PedalLabelSensor:
 
 
 class LaserSensor:
-    """Whether the camera pod's laser readout shows ON, from the HSV rule."""
+    """Whether the laser readout of the camera pod shows ON, from the HSV
+    rule."""
 
     spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.LASER,
@@ -593,10 +612,10 @@ class LaserSensor:
 
 
 class PopupsSensor:
-    """Message text per popup segment, reported as one stack per column.
+    """The message text of each popup segment, as one stack for each column.
 
-    One task per column carries every segment crop; an empty stack is a
-    valid reading, so a column without segments still reports.
+    The one task of a column carries all segment crops. An empty stack is a
+    valid reading, so a column without segments also gives a reading.
     """
 
     spec: ClassVar[SensorSpec] = SensorSpec(
@@ -629,7 +648,7 @@ class PopupsSensor:
 
     def read(self, tasks: list[Task]) -> list[Result | None]:
         flat = [crop.rgb for task in tasks for crop in task.crops]
-        found = iter(self._ocr.read(flat)) if flat else iter(())
+        found = iter(self._ocr.read(flat))
         results: list[Result | None] = []
         for task in tasks:
             messages = []
@@ -642,10 +661,10 @@ class PopupsSensor:
 
 
 class BannerSensor:
-    """Text of the system-status banner across the top of the region.
+    """The text of the system-status banner across the top of the region.
 
-    A frame whose geometry shows no banner plans a cropless task, and the
-    read confirms the absence.
+    If the geometry of a frame shows no banner, the sensor plans a task without
+    crops. The read of this task gives a definite absence.
     """
 
     spec: ClassVar[SensorSpec] = SensorSpec(
@@ -689,8 +708,8 @@ class BannerSensor:
 
 
 def region_task(fs: FrameState, rgb: np.ndarray) -> list[Task]:
-    """The whole active region as one task: what a frame-level detector
-    reads."""
+    """The full active region as one task, that is, the area that a frame-level
+    detector reads."""
     geometry = fs.geometry
     if geometry is None:
         return []
@@ -706,24 +725,23 @@ HF_REVISION = "d24a5fe60a4db1dcd45bea511716e6ab78d02563"
 
 
 def resolve_checkpoint(file: str) -> Path:
-    """The local path of a model checkpoint, downloaded on first use.
+    """The local path of a model checkpoint, downloaded at the first use.
 
-    Downloads the file from the HuggingFace Hub at the pinned revision
-    and caches it. The revision is a full commit hash, so a cached file
-    resolves without a network call.
+    The revision is a pinned commit hash, so a cached file resolves without a
+    network call.
 
     Raises:
-        FileNotFoundError: the file is not cached and cannot be
-            downloaded, for example offline.
+        FileNotFoundError: the file is not in the cache and the function cannot
+            download it, for example when the computer is offline.
     """
     return Path(hf_hub_download(repo_id=HF_REPO, filename=file, revision=HF_REVISION))
 
 
 def checkpoint_file(spec: SensorSpec, name: str) -> str:
-    """The declared file of one of the spec's checkpoints.
+    """The declared file of one of the checkpoints of the spec.
 
     Raises:
-        ValueError: the spec declares no checkpoint of that name.
+        ValueError: the spec declares no checkpoint with that name.
     """
     for checkpoint in spec.checkpoints:
         if checkpoint.name == name:
@@ -732,11 +750,11 @@ def checkpoint_file(spec: SensorSpec, name: str) -> str:
 
 
 class OffscreenSensor:
-    """Hazard-stripe bars at the frame edge, with the arm digit per bar.
+    """Hazard-stripe bars at the frame edge, with the arm digit for each bar.
 
-    Both stages stay inside ``read``: the detector locates the bars, then
-    the digit model reads each bar's ends. Boxes come back in full-frame
-    pixels through the crop's own box.
+    The two stages stay inside ``read``. First, the detector finds the bars.
+    Then the digit model reads the ends of each bar. The boxes come back in
+    full-frame pixels through the box of the crop.
     """
 
     spec: ClassVar[SensorSpec] = SensorSpec(
@@ -782,8 +800,6 @@ class OffscreenSensor:
         return region_task(fs, rgb)
 
     def read(self, tasks: list[Task]) -> list[Result | None]:
-        if not tasks:
-            return []
         found = self._detector.detect([task.crops[0].rgb for task in tasks])
         results: list[Result | None] = []
         for task, detections in zip(tasks, found, strict=True):
@@ -809,7 +825,7 @@ class OffscreenSensor:
 
 
 class ToolAssociationSensor:
-    """Per-arm association badges, found on the whole active region."""
+    """The association badges of each arm, found on the full active region."""
 
     spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.TOOL_ASSOCIATION,
@@ -848,8 +864,6 @@ class ToolAssociationSensor:
         return region_task(fs, rgb)
 
     def read(self, tasks: list[Task]) -> list[Result | None]:
-        if not tasks:
-            return []
         found = self._detector.detect([task.crops[0].rgb for task in tasks])
         results: list[Result | None] = []
         for task, detections in zip(tasks, found, strict=True):
@@ -884,8 +898,10 @@ REGISTRY: dict[Signal, type[Sensor]] = {
 
 
 def topological_levels(after: Mapping[Signal, tuple[Signal, ...]]) -> list[list[Signal]]:
-    """Topological levels of the ``after`` edges: execution order, each
-    level sorted. Edges to names outside the mapping are ignored.
+    """The topological levels of the ``after`` edges, in execution order.
+
+    The function sorts each level. It ignores edges to names outside the
+    mapping.
 
     Raises:
         ValueError: the edges contain a cycle.
@@ -903,12 +919,14 @@ def topological_levels(after: Mapping[Signal, tuple[Signal, ...]]) -> list[list[
 
 
 def execution_levels(selected: set[Signal]) -> list[list[Signal]]:
-    """The selected signals' DAG levels, from the registry's specs."""
+    """The DAG levels of the selected signals, from the specs of the
+    registry."""
     return topological_levels({name: REGISTRY[name].spec.after for name in selected})
 
 
 def dependency_closure(selected: set[Signal]) -> set[Signal]:
-    """The selection closed over ``after`` edges, layout included."""
+    """The selection closed over the ``after`` edges, with the layout signal
+    included."""
     closed = set(selected) | {Signal.LAYOUT}
     frontier = list(closed)
     while frontier:

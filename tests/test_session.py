@@ -192,7 +192,9 @@ class TestScheduling:
         assert times == [0.0, 1.2]
 
     def test_a_wake_reads_off_cadence_without_advancing_the_clock(self, ui_frames):
-        wake = lambda fs, previous: fs.time_s == 0.5
+        def wake(fs, previous):
+            return fs.time_s == 0.5
+
         session = _session(FakeInstrument(wake=wake))
         frames = ui_frames(3, fps=2.0)  # 0.0, 0.5, 1.0
         times = [

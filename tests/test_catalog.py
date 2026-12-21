@@ -213,3 +213,18 @@ class TestBundledFile:
 
 def _observation(signal: Signal, key: tuple, value: object) -> Observation:
     return Observation(time_s=1.0, frame=0, signal=signal, key=key, value=value, score=1.0)
+
+
+class TestPedalLabels:
+    def test_an_instrument_lists_its_labels_by_pedal_color(self):
+        catalog = Catalog.load()
+        labels = catalog.pedal_labels("vessel sealer extend")
+        assert labels == {"yellow": ("cut",), "blue": ("seal",)}
+
+    def test_a_pedal_without_an_action_is_an_empty_tuple(self):
+        labels = Catalog.load().pedal_labels("fenestrated bipolar forceps")
+        assert labels is not None
+        assert labels["yellow"] == ()
+
+    def test_an_unknown_instrument_has_no_labels(self):
+        assert Catalog.load().pedal_labels("no such instrument") is None

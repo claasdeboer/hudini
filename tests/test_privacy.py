@@ -369,7 +369,9 @@ class TestMaskPatchesBesideAMatch:
         assert _texts(corrected) == [ONE_OFF_TEXT, self.MASKED]
 
     def test_a_reading_in_another_column_stays(self, make_observation):
-        stack = lambda text: PopupStack(messages=(PopupMessage(text=text, box=POPUP_BOX),))
+        def stack(text):
+            return PopupStack(messages=(PopupMessage(text=text, box=POPUP_BOX),))
+
         log = [
             make_observation(Signal.POPUPS, stack(ONE_OFF_TEXT), key=(1,), time_s=0.0),
             make_observation(Signal.POPUPS, stack(PII_TEXT), key=(2,), time_s=1.0, frame=1),
@@ -378,7 +380,9 @@ class TestMaskPatchesBesideAMatch:
         assert _texts(corrected) == [ONE_OFF_TEXT, self.MASKED]
 
     def test_a_reading_long_before_the_match_stays(self, make_observation):
-        stack = lambda text: PopupStack(messages=(PopupMessage(text=text, box=POPUP_BOX),))
+        def stack(text):
+            return PopupStack(messages=(PopupMessage(text=text, box=POPUP_BOX),))
+
         log = [
             make_observation(Signal.POPUPS, stack(ONE_OFF_TEXT), key=(2,), time_s=0.0),
             make_observation(Signal.POPUPS, stack(PII_TEXT), key=(2,), time_s=30.0, frame=30),

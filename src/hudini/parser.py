@@ -1,10 +1,11 @@
-"""Loads the models once and parses many videos.
+"""Loads the models one time and parses many videos.
 
-:class:`Parser` loads the engines and sensors of a signal selection at
-construction. It then serves any number of videos. ``parse_video``
-writes the log file and returns the :class:`Log` that ``storage.load``
-gives. ``iter_observations`` streams without a file. ``session`` gives a
-fresh :class:`Session` for any frame source. This module imports torch.
+The constructor of :class:`Parser` loads the engines and sensors of a signal
+selection. Then the parser serves one or more videos. ``parse_video`` writes
+the log file and returns the :class:`Log` that ``storage.load`` gives.
+``iter_observations`` streams the observations without a file. ``session``
+gives a new :class:`Session` for a frame source of any type. This module
+imports torch.
 """
 
 import logging
@@ -60,7 +61,7 @@ def _as_signal(token: Signal | str) -> Signal:
         return token
     members = {member.value: member for member in Signal}
     if token not in members:
-        raise ValueError(f"unknown signal {token!r}; valid: {sorted(members)}")
+        raise ValueError(f"unknown signal {token!r}. Valid: {sorted(members)}")
     return members[token]
 
 
@@ -69,16 +70,17 @@ def _package_version() -> str:
 
 
 def resolve_device() -> str:
-    """The one place the runtime device is decided: cuda when available,
-    else cpu. Everything below the parser takes the answer as an
-    argument."""
+    """The runtime device: cuda when it is available, otherwise cpu."""
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def log_path(video: Path, output: Path | str | None) -> Path:
-    """The log file a parse of ``video`` writes: ``output`` itself when it
-    is a file path, ``<output>/<stem>.hudini.jsonl.gz`` for a directory,
-    and the working directory when ``output`` is None."""
+    """The log file that a parse of ``video`` writes.
+
+    If ``output`` is a file path, the log file is ``output``. If ``output`` is
+    a directory, the log file is ``<output>/<stem>.hudini.jsonl.gz``. If
+    ``output`` is None, the log file is in the working directory.
+    """
     log_name = f"{video.stem}.hudini.jsonl.gz"
     if output is None:
         return Path.cwd() / log_name
@@ -95,26 +97,27 @@ def _with_progress(frames: Iterator[Frame], progress: Progress) -> Iterator[Fram
 
 
 class Parser:
-    """An immutable bundle of loaded models and the selection they serve.
+    """An immutable bundle of loaded models and the selection that they serve.
 
-    Construction loads every engine and checkpoint the selection needs,
-    so one instance serves many videos. A signal whose models are not
-    available is disabled with a logged warning, along with anything
-    that depends on it.
+    The constructor loads all engines and checkpoints that the selection needs.
+    Thus one instance serves many videos. If the models of a signal are not
+    available, the parser disables the signal and gives a warning. The parser
+    also disables all signals that depend on this signal.
 
     Args:
-        signals: the signals to read, as ``Signal`` members or their
-            string values; None selects every signal. Dependencies are
-            added automatically.
-        ocr_model_size: PP-OCRv6 size for the OCR engine, when one loads.
-        locale: catalog locale of the recordings.
-        detector_threshold: confidence floor for the RF-DETR detectors.
-        models: checkpoint overrides by checkpoint name.
-        batch_size: frames handed to the model levels at once.
+        signals: the signals to read, as ``Signal`` members or their string
+            values. None selects all signals. The parser adds the dependencies
+            automatically.
+        ocr_model_size: the PP-OCRv6 size for the OCR engine, if the parser
+            loads one.
+        locale: the catalog locale of the recordings.
+        detector_threshold: the minimum confidence for the RF-DETR detectors.
+        models: the checkpoint overrides by checkpoint name.
+        batch_size: the number of frames that the parser gives to the model
+            levels at one time.
 
     Raises:
-        ValueError: an unknown signal name, an unknown checkpoint name,
-            or an unknown locale.
+        ValueError: a signal name, a checkpoint name, or a locale is unknown.
     """
 
     def __init__(
@@ -156,7 +159,7 @@ class Parser:
         overrides = {name: Path(path) for name, path in (models or {}).items()}
         unknown = sorted(set(overrides) - known)
         if unknown:
-            raise ValueError(f"unknown checkpoint names {unknown}; valid: {sorted(known)}")
+            raise ValueError(f"unknown checkpoint names {unknown}. Valid: {sorted(known)}")
         return overrides
 
     def _load_ocr(self, selected: set[Signal], model_size: ModelSize | str) -> OCREngine | None:
@@ -207,10 +210,11 @@ class Parser:
     def session(
         self, rates: Mapping[Signal | str, float] | None = None, fast: bool = False
     ) -> Session:
-        """A fresh session over the loaded sensors, for any frame source.
+        """A new session over the loaded sensors, for a frame source of any
+        type.
 
         Raises:
-            ValueError: a rate for an unselected signal, or a rate that
+            ValueError: a rate is for a signal that is not selected, or a rate
                 is not positive.
         """
         return Session(
@@ -230,18 +234,19 @@ class Parser:
     ) -> Log:
         """Parse one video into its log file.
 
-        Decodes at the highest selected rate, writes
-        ``<output>/<stem>.hudini.jsonl.gz`` (``output`` None means the
-        working directory; a file path is used as given), and returns the
-        same :class:`Log` that ``storage.load`` gives for the file.
+        The method decodes at the highest selected rate and writes the file
+        that :func:`log_path` names. It returns the same :class:`Log` that
+        ``storage.load`` gives for this file.
 
         Args:
-            rates: per-signal rate overrides in frames per second.
-            fast: use each signal's thrift rate where no override is given.
-            progress: called with each decoded frame's time in seconds.
+            rates: the rate overrides for each signal, in frames per second.
+            fast: if True, use the thrift rate of each signal that has no
+                override.
+            progress: the parser calls it with the time of each decoded frame,
+                in seconds.
 
         Raises:
-            ValueError: a rate for an unselected signal, or a rate that
+            ValueError: a rate is for a signal that is not selected, or a rate
                 is not positive.
         """
         video_path = Path(video)
@@ -266,9 +271,8 @@ class Parser:
         )
 
     def _seal(self, writer: LogWriter, observations: list[Observation]) -> None:
-        """Attach the derived views the finished file carries: the
-        corrected intervals for the appendix, and the summary folded
-        from them for the footer."""
+        """Attach the corrected intervals (appendix) and their summary (footer)
+        to the file."""
         patches = correct(observations, self._correction_rules(), self._catalog)
         intervals = interval_view(observations, patches, self._catalog)
         writer.set_intervals(INTERVALS_VERSION, intervals_to_wire(intervals))
@@ -281,10 +285,10 @@ class Parser:
         rates: Mapping[Signal | str, float] | None = None,
         fast: bool = False,
     ) -> Iterator[Observation]:
-        """Stream one video's observations without writing a file.
+        """Stream the observations of one video, with no log file.
 
         Raises:
-            ValueError: a rate for an unselected signal, or a rate that
+            ValueError: a rate is for a signal that is not selected, or a rate
                 is not positive.
         """
         resolved = self._resolve_rates(rates, fast)
@@ -292,7 +296,7 @@ class Parser:
         yield from session.iter_observations(iter_frames(Path(video), fps=max(resolved.values())))
 
     def parse_frame(self, rgb: np.ndarray) -> list[Observation]:
-        """Every selected signal's observations for one RGB image."""
+        """The observations of all selected signals for one RGB image."""
         session = Session(
             sensors=self._sensors, rates=self._resolve_rates(None, fast=False), batch_size=1
         )
@@ -343,7 +347,8 @@ class Parser:
         return infos
 
     def _correction_rules(self) -> tuple[CorrectionSpec, ...]:
-        """The declared rules of the running sensors, layout first."""
+        """The declared rules of the sensors that operate, with the layout
+        sensor first."""
         return tuple(
             correction
             for name in (Signal.LAYOUT, *self.signals)

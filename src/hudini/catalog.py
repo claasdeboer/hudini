@@ -1,11 +1,12 @@
-"""Names the strings a status pod can show, and matches OCR text to them.
+"""Names the strings that a status pod can show, and matches OCR text to these
+strings.
 
-The catalog file ``pods.json`` stores the strings the Xi UI can show on
-a status pod. Loading expands each entry into its aliases.
-:meth:`Catalog.resolve` answers for an exact string, and
-:meth:`Catalog.match` for OCR text with errors. :meth:`Catalog.pedal_action`
-names the action a pressed pedal delivers. This module does not import
-torch or paddleocr.
+The catalog file ``pods.json`` stores the strings that the Xi UI can show on a
+status pod. When the catalog loads the file, it expands each entry into its
+aliases. :meth:`Catalog.resolve` gives the facts for an exact string.
+:meth:`Catalog.match` does the same for OCR text with errors.
+:meth:`Catalog.pedal_action` names the action that a pressed pedal gives. This
+module does not import torch or paddleocr.
 """
 
 from dataclasses import dataclass
@@ -47,12 +48,12 @@ def _bundled_catalog_path() -> Path:
 
 @dataclass(frozen=True, slots=True)
 class PedalAction:
-    """The action labels one pedal can show for one instrument.
+    """The action labels that one pedal can show for one instrument.
 
     Attributes:
-        labels: every label the pedal can show, the idle label first. A
-            label can switch with a press or with the instrument pose. Empty
-            means the pedal has no action on this instrument.
+        labels: every label that the pedal can show, with the idle label first.
+            A press or the instrument pose can change the label. If ``labels``
+            is empty, the pedal has no action on this instrument.
     """
 
     labels: tuple[str, ...]
@@ -64,8 +65,7 @@ class PedalAction:
 
     @property
     def press_dependent(self) -> bool:
-        """Whether the shown label can switch, with a press or with the
-        instrument pose."""
+        """Whether the label that the pedal shows can change."""
         return len(self.labels) > 1
 
 
@@ -86,12 +86,12 @@ class CatalogEntry:
     """One catalog entry, resolved for one locale.
 
     Attributes:
-        name: the canonical English name, the key ``pods.json`` uses.
+        name: the canonical English name, which is the key in ``pods.json``.
         display_name: the catalog spelling in this locale.
-        type: the clinical or functional class; ``system_message`` for
-            non-instrument strings.
-        pedals: the pedal facts, or None when the file states none.
-            None means unknown, not "no pedals".
+        type: the clinical or functional class, or ``system_message`` for
+            strings that are not instruments.
+        pedals: the pedal facts, or None if the file gives no pedal facts. None
+            means unknown, not "no pedals".
     """
 
     name: str
@@ -107,13 +107,13 @@ class CatalogEntry:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedAlias:
-    """The facts an alias was made from.
+    """The facts from which the catalog made an alias.
 
     Attributes:
         alias: the alias, in catalog spelling.
-        reload_color: the canonical color key when the alias is a stapler
-            reload variant, None otherwise. Locale-independent, unlike the
-            localized color inside ``alias``.
+        reload_color: the canonical color key if the alias is a stapler reload
+            variant, otherwise None. This key is the same in all locales. The
+            color inside ``alias`` is localized.
     """
 
     entry: CatalogEntry
@@ -135,12 +135,11 @@ class ScoredAlias:
 
 @dataclass(frozen=True, slots=True)
 class CatalogMatch:
-    """One fuzzy match's full contest, best first.
+    """All candidates of one fuzzy match, best first.
 
     Attributes:
-        candidates: every entry at or above the threshold, each shown by
-            its best alias, ranked by score. Never empty: a match with no
-            candidate is returned as None, not as an empty contest.
+        candidates: every entry at or above the threshold, shown by its best
+            alias, in order of score. This tuple is never empty.
     """
 
     candidates: tuple[ScoredAlias, ...]
@@ -152,9 +151,9 @@ class CatalogMatch:
 
     @property
     def margin(self) -> int | None:
-        """Points between the winner and the nearest different entry.
+        """The points between the winner and the nearest different entry.
 
-        None when no other entry reached the threshold.
+        The value is None if no other entry gets to the threshold.
         """
         if len(self.candidates) < 2:
             return None
@@ -190,13 +189,13 @@ class Catalog:
     """The pod catalog for one locale.
 
     Attributes:
-        locale: the locale the catalog was resolved for.
+        locale: the locale of the catalog.
         entries: every entry, in file order.
-        aliases: every string form an entry can be found under, in catalog
-            spelling. Resolution ignores letter case.
+        aliases: every string form that gives an entry, in catalog spelling.
+            The lookup ignores letter case.
 
     Raises:
-        ValueError: an unknown locale, or two entries claiming one alias.
+        ValueError: the locale is unknown, or two entries have the same alias.
     """
 
     def __init__(self, data: _CatalogFile, locale: str = "en") -> None:
@@ -227,27 +226,29 @@ class Catalog:
 
     @classmethod
     def load(cls, path: Path | str | None = None, locale: str = "en") -> "Catalog":
-        """Load a catalog file, the bundled ``pods.json`` when no path is given.
+        """Load a catalog file, or the bundled ``pods.json`` if the caller
+        gives no path.
 
         Raises:
-            ValueError: the file does not match the catalog file shape.
+            ValueError: the file does not match the shape of a catalog file.
         """
         data = _file_decoder.decode(Path(path or _bundled_catalog_path()).read_bytes())
         return cls(data, locale=locale)
 
     def resolve(self, alias: str) -> ResolvedAlias | None:
-        """The facts of an exact alias, or None for an unknown one.
+        """The facts of an exact alias, or None for an unknown alias.
 
-        Names in frame records and intervals are aliases too, so they
-        resolve here without any string parsing.
+        Names in frame records and intervals are also aliases. Thus, this
+        method resolves them without string parsing.
         """
         return self._resolutions.get(alias.casefold())
 
     def match(self, text: str, threshold: int = DEFAULT_MATCH_THRESHOLD) -> CatalogMatch | None:
-        """Fuzzily match OCR text against every alias.
+        """Do a fuzzy match of OCR text against every alias.
 
-        Returns None when no alias reaches ``threshold``. Candidates are
-        deduplicated per entry: aliases of one entry are not opponents.
+        Returns None if no alias gets to ``threshold``. The result keeps one
+        candidate for each entry, because the aliases of one entry do not
+        compete.
         """
         text = " ".join(text.split())
         if not text:
@@ -270,13 +271,27 @@ class Catalog:
                 best_per_entry[entry_id] = ScoredAlias(resolution=resolution, score=round(score))
         return CatalogMatch(candidates=tuple(best_per_entry.values()))
 
-    def pedal_action(self, *, instrument: str, color: PedalColor, label: str | None) -> str | None:
-        """The action a pressed pedal delivers, or None when unknown.
+    def pedal_labels(self, instrument: str) -> dict[str, tuple[str, ...]] | None:
+        """The labels that each pedal can show for an instrument, by pedal
+        color, with the idle label first.
 
-        None means the catalog cannot answer: an unknown instrument, no
-        pedal data, a pedal with no action, or a press-dependent pedal
-        whose ``label`` is missing or matches nothing. A pedal that is not
-        press-dependent needs no label.
+        None if the instrument is unknown or the catalog gives no pedal facts
+        for it. An empty tuple means that the pedal has no action on this
+        instrument.
+        """
+        resolution = self.resolve(instrument)
+        if resolution is None or resolution.entry.pedals is None:
+            return None
+        pedals = resolution.entry.pedals
+        return {color.value: pedals.of(color).labels for color in PedalColor}
+
+    def pedal_action(self, *, instrument: str, color: PedalColor, label: str | None) -> str | None:
+        """The action that a pressed pedal gives, or None if it is unknown.
+
+        None means that the catalog cannot give an answer. The causes are an
+        unknown instrument, no pedal data, a pedal with no action, or a
+        press-dependent pedal whose ``label`` is missing or matches nothing. A
+        pedal that is not press-dependent needs no label.
         """
         resolution = self.resolve(instrument)
         if resolution is None or resolution.entry.pedals is None:
