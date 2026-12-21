@@ -7,6 +7,7 @@ and catalog run against real files under tmp_path.
 import argparse
 import gzip
 import json
+import logging
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -148,6 +149,18 @@ class TestConfigureLogging:
             configure_logging(verbose=False, quiet=False)
             warnings.warn("noise", FutureWarning)
         assert caught == []
+
+    @pytest.mark.parametrize(("verbose", "expected"), [(False, logging.WARNING), (True, 0)])
+    def test_httpx_request_lines_are_hidden_unless_verbose(self, verbose, expected):
+        httpx_logger = logging.getLogger("httpx")
+        previous = httpx_logger.level
+        httpx_logger.setLevel(logging.NOTSET)
+        try:
+            with warnings.catch_warnings():
+                configure_logging(verbose=verbose, quiet=False)
+            assert httpx_logger.level == expected
+        finally:
+            httpx_logger.setLevel(previous)
 
     def test_verbose_keeps_the_warnings(self):
         with warnings.catch_warnings(record=True) as caught:
