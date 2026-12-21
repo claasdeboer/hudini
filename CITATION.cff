@@ -1,0 +1,47 @@
+cff-version: 1.2.0
+message: "If you use hudini, its outputs, its model checkpoints or its annotations in your work, or build on it, please cite the paper."
+title: "hudini"
+abstract: "A UI/HUD parser for the da Vinci Xi."
+type: software
+version: "0.2.0"
+license: Apache-2.0
+repository-code: "https://github.com/claasdeboer/hudini"
+authors:
+  - given-names: Claas
+    name-particle: de
+    family-names: Boer
+preferred-citation:
+  type: article
+  title: "hudini: Recovering da Vinci Xi System State from the Heads-Up Display in Surgical Video"
+  journal: "arXiv preprint arXiv:2612.30969"
+  notes: "To appear in Healthcare Technology Letters"
+  year: 2026
+  url: "https://arxiv.org/abs/2612.30969"
+  identifiers:
+    - type: doi
+      value: 10.48550/arXiv.2612.30969
+      description: "The arXiv preprint"
+  authors:
+    - given-names: Claas
+      name-particle: de
+      family-names: Boer
+    - given-names: Gregor
+      family-names: Just
+    - given-names: Alexander C.
+      family-names: Jenke
+    - given-names: Simon L.
+      family-names: Crämer
+    - given-names: Johanna
+      family-names: Brandenburg
+    - given-names: Antonia
+      family-names: Kraneis
+    - given-names: André
+      family-names: Schulze
+    - given-names: Rosa
+      family-names: Klotz
+    - given-names: Martin
+      family-names: Wagner
+    - given-names: Sebastian
+      family-names: Bodenstedt
+    - given-names: Stefanie
+      family-names: Speidel
