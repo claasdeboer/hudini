@@ -143,6 +143,19 @@ def test_parse_progress_bar_fills_to_the_total(tmp_path, capsys):
 
 
 class TestConfigureLogging:
+    @pytest.mark.parametrize(
+        ("verbose", "quiet", "expected"),
+        [
+            (False, False, logging.WARNING),
+            (True, False, logging.DEBUG),
+            (False, True, logging.ERROR),
+        ],
+    )
+    def test_the_default_shows_warnings_and_errors_only(self, verbose, quiet, expected):
+        with patch("hudini.cli.logging.basicConfig") as basic_config, warnings.catch_warnings():
+            configure_logging(verbose=verbose, quiet=quiet)
+        assert basic_config.call_args.kwargs["level"] == expected
+
     def test_warnings_are_suppressed_by_default(self):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")

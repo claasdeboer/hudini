@@ -199,10 +199,26 @@ def load_detector(checkpoint: Path, *, threshold: float, batched: bool = False) 
     _adopt_library_loggers()
     model_name, resolution, class_names = _checkpoint_metadata(checkpoint)
     model = getattr(rfdetr, model_name)(pretrain_weights=str(checkpoint), resolution=resolution)
-    if not batched and hasattr(model, "inference"):
-        try:
-            with _quiet_transformers_modeling():
-                model.inference()
-        except Exception as error:  # noqa: BLE001
-            logger.warning("compilation for inference skipped: %s", error)
-    return Detector(model=model, class_names=class_names, threshold=threshold, batched=batched)
+    predictor = model if batched else _compiled(model)
+    return Detector(model=predictor, class_names=class_names, threshold=threshold, batched=batched)
+
+
+def _compiled(model):
+    """The compiled predictor of a model, or the model itself if the compile
+    fails.
+
+    rfdetr 1.13 and later return a compiled predictor and do not change the
+    model. Older versions compile the model in place and return None. Some
+    PyTorch versions do not have the trace function that the compile uses.
+    Then the model stays uncompiled. The detections are the same, but slower.
+    A user cannot correct this, so the message is at debug level.
+    """
+    if not hasattr(model, "inference"):
+        return model
+    try:
+        with _quiet_transformers_modeling():
+            compiled = model.inference()
+    except Exception as error:  # noqa: BLE001
+        logger.debug("compilation for inference skipped: %s", error)
+        return model
+    return model if compiled is None else compiled
