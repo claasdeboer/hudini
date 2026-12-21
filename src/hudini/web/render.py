@@ -1,9 +1,9 @@
-"""Bakes one video's timeline into one self-contained HTML file.
+"""Writes the timeline of one video into one self-contained HTML file.
 
-``write_timeline`` assembles the same page the server serves. It inlines
-the static files, the favicon, and one video's data. The file opens
-offline and loads nothing from the network. This module does not import
-torch or paddleocr.
+``write_timeline`` assembles the same page that the server serves. It inlines
+the static files, the favicon, and the data of one video. A browser opens the
+file offline, and the page loads nothing from the network. This module does not
+import torch or paddleocr.
 """
 
 import base64
@@ -15,14 +15,29 @@ from hudini.views import Interval
 
 STATIC = Path(__file__).parent / "static"
 DATA_TOKEN = "/*__HUDINI_DATA__*/null"
-SCRIPT_ORDER = ("shared.js", "data.js", "view_index.js", "view_timeline.js", "app.js")
+SCRIPT_ORDER = (
+    "shared.js",
+    "data.js",
+    "timeline_model.js",
+    "filterbox.js",
+    "summary.js",
+    "strip.js",
+    "timeline_draw.js",
+    "timeline_rail.js",
+    "timeline_list.js",
+    "view_index.js",
+    "view_timeline.js",
+    "app.js",
+)
 
 
 def assemble(blob: dict | None) -> str:
-    """The app as one HTML page: styles, favicon, and scripts inlined.
+    """The app as one HTML page, with the styles, the favicon, and the scripts
+    inlined.
 
-    ``blob`` is embedded as ``window.HUDINI_EMBEDDED``; None assembles
-    the served form of the page, which reads the local API instead.
+    The function embeds ``blob`` as ``window.HUDINI_EMBEDDED``. If ``blob`` is
+    None, the function assembles the served form of the page, which gets its
+    data from the local API.
     """
     page = (STATIC / "app.html").read_text(encoding="utf-8")
     favicon = base64.b64encode((STATIC / "favicon.svg").read_bytes()).decode("ascii")
@@ -49,8 +64,8 @@ def assemble(blob: dict | None) -> str:
 def write_timeline(path: Path, video: dict, intervals: list[Interval]) -> None:
     """Write the standalone timeline page for one log.
 
-    ``video`` is one ``/api/videos`` row, the same shape the served
-    app reads, so the two modes cannot drift.
+    ``video`` is one ``/api/videos`` row, the same shape that the served app
+    uses. As a result, the two forms of the page cannot become different.
     """
     blob = {"video": video, "intervals": [asdict(interval) for interval in intervals]}
     path.write_text(assemble(blob), encoding="utf-8")

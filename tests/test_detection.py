@@ -154,8 +154,11 @@ class TestLoadDetector:
 
 @pytest.fixture
 def rfdetr_loggers():
-    """The rf-detr loggers as the library leaves them: own handlers,
-    pinned level, no propagation."""
+    """The rf-detr loggers in the state that the library gives them.
+
+    Each logger has its own handlers and a fixed level, and does not
+    propagate.
+    """
     library = logging.getLogger("rf-detr")
     backbone = logging.getLogger("rfdetr.models.backbone")
     for target in (library, backbone):
@@ -170,7 +173,10 @@ def rfdetr_loggers():
 
 @pytest.fixture
 def hudini_level():
-    """Sets the hudini.detection logger level, restored afterwards."""
+    """A function that sets the level of the hudini.detection logger.
+
+    The fixture restores the previous level after the test.
+    """
     hudini_logger = logging.getLogger("hudini.detection")
     previous = hudini_logger.level
     yield hudini_logger.setLevel

@@ -1,10 +1,9 @@
 """Finds popups with personal data in a stored log.
 
-The Xi writes the configured account name into some popup messages.
-This module matches the popup texts of a log against bundled templates.
-It reports each match as an episode with boxes, ready for redaction. A
-finding never contains the variable part of the message. This module
-does not import torch or paddleocr.
+The Xi writes the configured account name into some popup messages. This module
+matches the popup texts of a log against bundled templates. It reports each
+match as an episode with boxes, for redaction. A finding never contains the
+variable part of the message. This module does not import torch or paddleocr.
 """
 
 import re
@@ -22,9 +21,8 @@ from hudini.views import Patch, PatchAction
 
 MATCH_THRESHOLD = 80
 MIN_TAIL_LENGTH = 10
-# A reading beside a matched one, in its place: how far apart in time,
-# how much of the box shared, and how little likeness to the template
-# is enough (see _matched_messages).
+# Limits for a garbled reading next to a matched one: time apart, box
+# overlap, and the weaker template match (see _matched_messages).
 NEIGHBOUR_S = 2.0
 NEIGHBOUR_OVERLAP = 0.5
 NEIGHBOUR_THRESHOLD = 60
@@ -49,13 +47,14 @@ class PopupTemplate:
     """One PII popup template for one locale.
 
     Attributes:
-        id: stable identifier of the message, shared across locales.
+        id: the stable identifier of the message. All locales use the same
+            identifier.
         locale: the UI language of ``text``.
-        text: the full message, lowercase, with ``str.format``
-            placeholders for the variable spans.
-        tail: the constant text after the last placeholder, normalized
-            to lowercase words. The matcher anchors on it, because
-            everything before it can be PII.
+        text: the full message in lowercase, with ``str.format`` placeholders
+            for the variable spans.
+        tail: the constant text after the last placeholder, as lowercase words.
+            The matcher uses the tail as its anchor, because all text before it
+            can be PII.
     """
 
     id: str
@@ -65,14 +64,14 @@ class PopupTemplate:
 
 
 def _normalize(text: str) -> str:
-    """The form matching sees: casefolded words, no punctuation."""
+    """The form that the matcher compares: casefolded words, no punctuation."""
     return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
 
 
 def _derive_tail(text: str) -> str | None:
-    """The literal text after the last placeholder, whitespace-normalized.
+    """The literal text after the last placeholder, with normalized whitespace.
 
-    Returns None when the template has no placeholder.
+    Returns None if the template has no placeholder.
     """
     segments = list(string.Formatter().parse(text))
     if all(field_name is None for _literal, field_name, _spec, _conv in segments):
@@ -84,17 +83,18 @@ def _derive_tail(text: str) -> str | None:
 
 
 def load_templates(path: Path | None = None) -> tuple[PopupTemplate, ...]:
-    """Load and validate a template file, flattened per locale.
+    """Load and validate a template file, with one template for each locale of
+    each entry.
 
     Args:
-        path: a template file. None loads the bundled
-            ``sensitive_popups.json``.
+        path: a template file. If ``path`` is None, the function loads the
+            bundled ``sensitive_popups.json``.
 
     Raises:
-        ValueError: a duplicate id, a duplicate tail, a template that is
-            not lowercase or has no placeholder, or a derived tail
-            shorter than ``MIN_TAIL_LENGTH`` characters. A malformed
-            placeholder raises from the template parser.
+        ValueError: a duplicate id, a duplicate tail, a template that is not
+            lowercase or has no placeholder, or a derived tail shorter than
+            ``MIN_TAIL_LENGTH`` characters. For a malformed placeholder, the
+            template parser raises the error.
         msgspec.ValidationError: the file does not match the schema.
     """
     file = path if path is not None else _bundled_templates_path()
@@ -137,15 +137,15 @@ class TimedBox:
 class Finding:
     """One episode of one matched PII popup in one column.
 
-    ``start_s`` and ``end_s`` round outward to the sampled frames around
-    the episode, so a redaction over ``[start_s, end_s)`` never
-    under-covers. A finding carries the template and the boxes, never
+    ``start_s`` and ``end_s`` round outward to the sampled frames around the
+    episode. As a result, a redaction over ``[start_s, end_s)`` never covers
+    less than the episode. A finding has the template and the boxes, but never
     the variable part of the message.
 
     Attributes:
         score: the best match ratio of the episode, 0-100.
-        boxes: one entry per matched message per sampled frame.
-        union_box: the smallest box that covers every entry of ``boxes``.
+        boxes: one entry for each matched message in each sampled frame.
+        union_box: the smallest box that covers all entries of ``boxes``.
     """
 
     template: PopupTemplate
@@ -163,10 +163,10 @@ def _best_match(
     normalized = _normalize(text)
     best: tuple[PopupTemplate, float] | None = None
     for template in templates:
-        # partial_ratio fits the shorter text into the longer one, so a short
-        # OCR fragment such as "a" would score 100 against any tail that holds
-        # it. A text shorter than the tail is scored on how much of the tail it
-        # covers instead, which keeps a clipped tail and rejects a fragment.
+        # partial_ratio would score a short fragment such as "a" at 100
+        # against any tail that holds it. A text shorter than the tail is
+        # scored with ratio instead: a clipped tail still matches, a
+        # fragment does not.
         if len(normalized) >= len(template.tail):
             score = fuzz.partial_ratio(template.tail, normalized)
         else:
@@ -243,13 +243,13 @@ def _stack_matches(
 def screen(log: Iterable[Observation], templates: tuple[PopupTemplate, ...]) -> list[Finding]:
     """Find every PII popup episode in a log.
 
-    Walks the popup observations per column. Consecutive observations
-    that match one template form one episode, and any popup observation
-    of the column without that match closes it. The tails of all locales
-    match at once.
+    The function examines the popup observations of each column. Consecutive
+    observations that match one template make one episode. A popup observation
+    of the column without that match closes the episode. The tails of all
+    locales match at the same time.
 
     Args:
-        log: time-sorted observations, e.g. a stored ``Log``.
+        log: the observations, sorted by time, for example a stored ``Log``.
 
     Returns:
         The findings, sorted by ``start_s``.
@@ -290,10 +290,10 @@ def screen(log: Iterable[Observation], templates: tuple[PopupTemplate, ...]) -> 
 
 
 def matched_texts(log: Iterable[Observation], finding: Finding) -> tuple[str, ...]:
-    """The raw texts behind one finding, for local review only.
+    """The raw texts behind one finding, only for local review.
 
-    The texts contain the PII the finding withholds, so they must not
-    enter a shared report.
+    The texts contain the PII that the finding does not show. Thus, they must
+    not go into a shared report.
     """
     texts: list[str] = []
     for obs in log:
@@ -321,8 +321,11 @@ def _overlap(a: Box, b: Box) -> float:
 
 
 def _weak_match(text: str, template: PopupTemplate) -> bool:
-    """Whether a text resembles a template's tail at all. Enough next
-    to a reading that matched, never on its own."""
+    """Whether a text is similar to the tail of a template at all.
+
+    This result is sufficient next to a reading that matched, but it is never
+    sufficient alone.
+    """
     normalized = _normalize(text)
     if len(normalized) < len(template.tail):
         return False
@@ -339,19 +342,20 @@ def _messages(obs: Observation) -> tuple[PopupMessage, ...]:
 def _matched_messages(
     log: Iterable[Observation], templates: tuple[PopupTemplate, ...]
 ) -> list[tuple[Observation, list[PopupTemplate | None]]]:
-    """Every popup observation with, per message, the template that
-    names it sensitive or None.
+    """Every popup observation, with the matched template or None for each
+    message.
 
-    A message is sensitive when its text matches a template. So is a
-    garbled reading of such a message: while a popup slides in or out,
-    the OCR reads it half drawn or through another popup, and that one
-    reading can score below the threshold with the name in it. Such a
-    reading stands in the popup observation directly before or after a
-    matched one, in the same column and in the place of the matched
-    message. It is taken as the same message when it resembles the
-    template at all, or when its text is read nowhere else in the
-    column: a different popup in that place is read again and again
-    with one text, a reading in between is not.
+    A message is sensitive when its text matches a template. A garbled reading
+    of such a message is also sensitive. While a popup moves in or out, OCR can
+    read it when it is only half drawn. Such a reading is below the threshold,
+    but it contains the name.
+
+    The garbled reading is in the popup observation just before or after a
+    matched one, in the same column. Its box overlaps the matched box. It
+    counts as the same message if it is similar to the template at all, or if
+    its text occurs nowhere else in the column. OCR reads a different popup in
+    that place again and again with one text. A garbled reading does not repeat
+    with one text.
     """
     marked = [
         (
@@ -382,8 +386,7 @@ def _matched_messages(
             if index in direct
             for step in (-1, 0, 1)
         }
-        # A reading taken as the same message can have such a reading
-        # beside it in turn; go on until nothing more is found.
+        # A newly marked reading can have a garbled neighbour in turn.
         frontier = [position for position, index in enumerate(indices) if index in direct]
         while frontier:
             position = frontier.pop()
@@ -418,14 +421,11 @@ def _matched_messages(
 def mask_patches(log: Iterable[Observation], templates: tuple[PopupTemplate, ...]) -> list[Patch]:
     """Point patches that mask every matched popup text.
 
-    Each patch replaces a matched message text with ``masked:<id>`` and
-    keeps its box, so the shared views and the timeline show that a
-    sensitive popup was there without showing what it said. Compute the
-    patches over the log the views will read, after the corrections, so
-    a gap fill cannot reintroduce raw text.
-
-    A garbled reading of a matched popup, directly before or after it
-    in its place, is masked as well (see :func:`_matched_messages`).
+    Each patch replaces a matched message text with ``masked:<id>`` and keeps
+    its box. As a result, the views show that a sensitive popup was there, but
+    not what it said. The patches also mask garbled readings next to a match
+    (see :func:`_matched_messages`). The caller must calculate the patches over
+    the corrected log, so that a gap fill cannot bring back raw text.
     """
     patches: list[Patch] = []
     for obs, found in _matched_messages(log, templates):

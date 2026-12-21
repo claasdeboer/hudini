@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from hudini.index import ArchiveIndex
 from hudini.schema import Header, Observation, PedalColor, PodStatus, Signal, Status, VideoInfo
 from hudini.storage import LogWriter
-from hudini.views import SUMMARY_VERSION, RunTotals, Summary
-from hudini.web.server import ArchiveServer, make_server
+from hudini.views import INTERVALS_VERSION, SUMMARY_VERSION, RunTotals, Summary
+from hudini.web.server import ArchiveServer, is_loopback, local_host_name, make_server
 
 VIDEO_BYTES = b"not really mp4, but 64 bytes of payload for range requests!!!!!!"
 
@@ -66,6 +67,27 @@ def _write_log(directory: Path, stem: str) -> None:
         writer.write(
             Observation(time_s=1.0, frame=1, signal=Signal.LAYOUT, key=(), value=None, score=1.0)
         )
+        writer.set_intervals(
+            INTERVALS_VERSION,
+            [
+                {
+                    "lane": "status",
+                    "arm": 2,
+                    "column": 2,
+                    "start_s": 0.0,
+                    "end_s": 1.0,
+                    "value": "active",
+                },
+                {
+                    "lane": "pedal_blue",
+                    "arm": 2,
+                    "column": 2,
+                    "start_s": 0.4,
+                    "end_s": 0.6,
+                    "value": "coag",
+                },
+            ],
+        )
         writer.set_summary(SUMMARY_VERSION, _summary().to_wire())
 
 
@@ -103,10 +125,10 @@ def get(server) -> Callable[..., tuple[int, dict[str, str], bytes]]:
 def post(server) -> Callable[..., tuple[int, bytes]]:
     """One POST against the live server: (status, body)."""
 
-    def _post(path: str):
+    def _post(path: str, headers: dict[str, str] | None = None):
         _host, port = server.server_address[:2]
         connection = HTTPConnection("127.0.0.1", port, timeout=5)
-        connection.request("POST", path)
+        connection.request("POST", path, headers=headers or {})
         response = connection.getresponse()
         body = response.read()
         connection.close()
@@ -150,6 +172,103 @@ class TestApiVideos:
         assert len(json.loads(body)["videos"]) == 1
         status, _headers, body = get("/api/videos?q=nomatch_xyz_123")
         assert json.loads(body)["videos"] == []
+
+    def test_a_search_row_states_its_hits(self, get):
+        _status, _headers, body = get("/api/videos?q=coag")
+        (row,) = json.loads(body)["videos"]
+        assert row["hits"] == {"count": 1, "times": [0.4], "ends": [0.6], "arms": [2]}
+
+    def test_a_row_found_by_its_name_has_no_hits(self, get):
+        _status, _headers, body = get("/api/videos?q=002")
+        (row,) = json.loads(body)["videos"]
+        assert "hits" not in row
+
+    def test_an_unfiltered_row_has_no_hits(self, get):
+        _status, _headers, body = get("/api/videos")
+        (row,) = json.loads(body)["videos"]
+        assert "hits" not in row
+
+
+class TestListingFromTheIndex:
+    def test_a_restart_lists_at_once_and_says_when_the_check_is_done(self, tmp_path):
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        _write_log(logs, "case_002")
+        index_file = tmp_path / "index.sqlite"
+        first = make_server(logs, port=0, index=ArchiveIndex(index_file))
+        first.first_scan.join()
+        first.server_close()
+
+        again = make_server(logs, port=0, index=ArchiveIndex(index_file))
+        thread = threading.Thread(target=again.serve_forever, daemon=True)
+        thread.start()
+        try:
+            again.first_scan.join()
+            connection = HTTPConnection(*again.server_address[:2])
+            connection.request("GET", "/api/videos")
+            listing = json.loads(connection.getresponse().read())
+        finally:
+            again.shutdown()
+        assert [row["name"] for row in listing["videos"]] == ["case_002"]
+        assert listing["scanning"] is False
+
+
+class TestApiVideo:
+    def test_one_video_comes_in_full(self, get):
+        status, _headers, body = get("/api/video/case_002")
+        assert status == 200
+        row = json.loads(body)
+        assert row["name"] == "case_002"
+        assert "popup_texts" in row["summary"]
+        assert "pedal_labels" in row
+
+    def test_the_listing_leaves_the_message_texts_out(self, get):
+        _status, _headers, body = get("/api/videos")
+        (row,) = json.loads(body)["videos"]
+        assert "popup_texts" not in row["summary"]
+        assert "banner_texts" not in row["summary"]
+        assert "pedal_labels" not in row
+
+    def test_an_unknown_name_is_404(self, get):
+        status, _headers, _body = get("/api/video/missing")
+        assert status == 404
+
+
+class TestApiStrip:
+    def test_a_strip_serializes_as_json(self, get):
+        status, _headers, body = get("/api/strip/case_002")
+        assert status == 200
+        assert {"bins", "duration_s", "names", "arms"} <= set(json.loads(body))
+
+    def test_an_unknown_name_is_404(self, get):
+        status, _headers, _body = get("/api/strip/missing")
+        assert status == 404
+
+    def test_a_traversal_name_is_404(self, get):
+        status, _headers, _body = get("/api/strip/..%2Fcase_002")
+        assert status == 404
+
+
+class TestApiStrips:
+    def ask(self, server, body: bytes) -> tuple[int, bytes]:
+        _host, port = server.server_address[:2]
+        connection = HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("POST", "/api/strips", body=body)
+        response = connection.getresponse()
+        answer = response.read()
+        connection.close()
+        return response.status, answer
+
+    def test_many_strips_come_in_one_answer(self, server, get):
+        _status, _headers, single = get("/api/strip/case_002")
+        status, body = self.ask(server, json.dumps(["case_002", "missing", "../case_002"]).encode())
+        assert status == 200
+        assert json.loads(body) == {"case_002": json.loads(single)}
+
+    @pytest.mark.parametrize("body", [b"", b"not json", b'{"a": 1}', b"[1, 2]"])
+    def test_a_body_that_is_not_a_list_of_names_is_refused(self, server, body):
+        status, _answer = self.ask(server, body)
+        assert status == 400
 
 
 class TestApiIntervals:
@@ -250,3 +369,66 @@ class TestStatic:
     def test_an_unknown_route_is_404(self, get):
         status, _headers, _body = get("/nope")
         assert status == 404
+
+
+class TestForeignRequests:
+    """A page from another site must not reach the archive."""
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "localhost:8410", "[::1]:8410"])
+    def test_a_request_that_names_this_machine_is_answered(self, get, host):
+        status, _headers, _body = get("/api/videos", headers={"Host": host})
+        assert status == 200
+
+    @pytest.mark.parametrize(
+        "host", ["evil.example", "evil.example:8410", "127.0.0.1.evil.example"]
+    )
+    def test_a_request_for_another_name_is_refused(self, get, host):
+        # A site that points its own name at 127.0.0.1 sends that name.
+        status, _headers, body = get("/api/videos", headers={"Host": host})
+        assert status == 403
+        assert b"case_002" not in body
+
+    def test_a_post_from_a_foreign_page_is_refused(self, post):
+        status, _body = post("/api/refresh", headers={"Origin": "https://evil.example"})
+        assert status == 403
+
+    def test_a_post_from_the_app_itself_is_answered(self, post, server):
+        _host, port = server.server_address[:2]
+        status, _body = post("/api/refresh", headers={"Origin": f"http://127.0.0.1:{port}"})
+        assert status == 200
+
+    def test_a_server_opened_to_the_network_leaves_the_name_alone(self, tmp_path):
+        _write_log(tmp_path, "case_002")
+        instance = make_server(tmp_path, host="0.0.0.0", port=0)
+        try:
+            assert not instance.local_only
+        finally:
+            instance.server_close()
+
+    @pytest.mark.parametrize(
+        ("host", "loopback"),
+        [
+            ("127.0.0.1", True),
+            ("::1", True),
+            ("localhost", True),
+            ("0.0.0.0", False),
+            ("10.0.0.5", False),
+        ],
+    )
+    def test_loopback_addresses(self, host, loopback):
+        assert is_loopback(host) is loopback
+
+    @pytest.mark.parametrize(
+        ("value", "local"),
+        [
+            ("localhost", True),
+            ("http://localhost:8410", True),
+            ("[::1]:8410", True),
+            ("null", False),
+            ("", False),
+            (None, False),
+            ("http://127.0.0.1@evil.example", False),
+        ],
+    )
+    def test_host_names(self, value, local):
+        assert local_host_name(value) is local

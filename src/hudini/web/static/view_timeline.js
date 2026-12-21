@@ -1,496 +1,1067 @@
 "use strict";
-// The timeline view: viewer, transport, overview, ruler, lanes, legend.
-// The plot is one canvas; its layout is a pure function of the
-// intervals and the enabled lane layers.
+// The timeline view: a workspace that fills the viewport. The video
+// and the event list sit on top. The timeline below shares one x-axis
+// between the overview, the ruler and the lanes. The rail left of the
+// lanes reads out what each arm shows at the playhead. The plot is one
+// canvas. The model in timeline_model.js decides what it draws.
 
-const LAYERS = [
-  { key: "banner", label: "Banner" },
-  { key: "popups", label: "Popups" },
-  { key: "instruments", label: "Instruments" },
-  { key: "pedals", label: "Pedal Presses" },
-  { key: "laser", label: "Laser" },
-  { key: "offscreen", label: "Off-screen" },
-  { key: "association", label: "Tool Association" },
-  { key: "warning", label: "Warning" },
-];
-const DEFAULT_LAYERS = {
-  banner: true,
-  popups: true,
-  instruments: true,
-  pedals: true,
-  laser: true,
-  offscreen: false,
-  association: false,
-  warning: false,
-};
-const INDICATOR_KEYS = ["offscreen", "association", "warning"];
-// The layer that must be on for a lane's runs to count as events (w/b).
-// Lanes not listed (no_ui) always count. Status is special-cased: it
-// feeds both the instrument band and the warning strip.
-const LANE_LAYER = {
-  banner: "banner",
-  popup: "popups",
-  instrument: "instruments",
-  role: "instruments",
-  pedal_yellow: "pedals",
-  pedal_blue: "pedals",
-  laser: "laser",
-  offscreen: "offscreen",
-  tool_association: "association",
-};
-const LAYER_STORE = "hudini.layers";
-
-const STRIP_H = { popup: 10, band: 16, indicator: 6, pedals: 5, laser: 5 };
-const GROUP_PAD = 4;
-const BANNER_ROW_H = 18;
 const MIN_SPAN_S = 1.0;
-const MIN_MARK_PX = 2;
-// Marks outside the active filter fade almost out; INACTIVE_ALPHA is
-// too gentle to separate matches from the rest.
-const FILTERED_ALPHA = 0.1;
-
-function loadLayers() {
-  const stored = window.localStorage.getItem(LAYER_STORE);
-  const layers = { ...DEFAULT_LAYERS };
-  if (!stored) return layers;
-  for (const [key, value] of Object.entries(JSON.parse(stored))) {
-    if (key in layers) layers[key] = Boolean(value);
-  }
-  return layers;
-}
-
-function byLane(intervals, lane) {
-  return intervals.filter((entry) => entry.lane === lane);
-}
-
-function forArm(intervals, arm) {
-  return intervals.filter((entry) => entry.arm === arm);
-}
-
-function runAt(runs, t) {
-  for (const run of runs) if (run.start_s <= t && t < run.end_s) return run;
-  return null;
-}
-
-// Merge overlapping runs into fixed-height blocks with a count — the
-// popup strip is one row, always.
-function mergeRuns(runs) {
-  const sorted = [...runs].sort((a, b) => a.start_s - b.start_s);
-  const merged = [];
-  for (const run of sorted) {
-    const last = merged[merged.length - 1];
-    if (last && run.start_s < last.end_s) {
-      last.end_s = Math.max(last.end_s, run.end_s);
-      last.members.push(run);
-    } else {
-      merged.push({ start_s: run.start_s, end_s: run.end_s, members: [run] });
-    }
-  }
-  return merged;
-}
-
-function armIdentities(intervals) {
-  const arms = new Set();
-  for (const entry of intervals) {
-    if (entry.arm !== null && entry.lane !== "no_ui" && entry.lane !== "banner") {
-      arms.add(entry.arm);
-    }
-  }
-  // The Xi always shows four columns; assume them until intervals say otherwise,
-  // so the empty skeleton already has the final lane heights.
-  if (!arms.size) return [1, 2, 3, 4];
-  return [...arms].sort((a, b) => a - b);
-}
-
-// The per-arm band: elementary segments colored by instrument class
-// (endoscope while the arm holds the camera), dimmed when the pod is
-// not active. Hue says identity, brightness says activity.
-function bandSegments(intervals, arm, typeOf) {
-  const status = byLane(forArm(intervals, arm), "status");
-  const instrument = byLane(forArm(intervals, arm), "instrument");
-  const role = byLane(forArm(intervals, arm), "role");
-  const bounds = new Set();
-  for (const run of [...status, ...instrument, ...role]) {
-    bounds.add(run.start_s);
-    bounds.add(run.end_s);
-  }
-  const edges = [...bounds].sort((a, b) => a - b);
-  const segments = [];
-  for (let i = 0; i + 1 < edges.length; i += 1) {
-    const mid = (edges[i] + edges[i + 1]) / 2;
-    const statusRun = runAt(status, mid);
-    const instrumentRun = runAt(instrument, mid);
-    const roleRun = runAt(role, mid);
-    if (!statusRun && !instrumentRun && !roleRun) continue;
-    const camera = roleRun !== null && roleRun.value === "camera";
-    const color = camera ? MARK.endoscope : classColor(instrumentRun ? typeOf(instrumentRun.value) : null);
-    const active = statusRun === null || statusRun.value === "active" || statusRun.value === "warning";
-    segments.push({
-      t0: edges[i],
-      t1: edges[i + 1],
-      color,
-      alpha: active ? 1 : INACTIVE_ALPHA,
-      name: camera ? "Endoscope" : instrumentRun ? titleCase(instrumentRun.value) : "Unknown instrument",
-    });
-  }
-  return segments;
-}
-
-// The vertical layout: banner row, then one uniform group per arm.
-// Heights change with the enabled layers, never between arms.
-function laneLayout(intervals, layers, typeOf) {
-  const rows = [];
-  let y = 0;
-  if (layers.banner) {
-    rows.push({ kind: "banner", top: y, height: BANNER_ROW_H, sep: true });
-    y += BANNER_ROW_H;
-  }
-  const strips = [];
-  if (layers.popups) strips.push({ kind: "popup", height: STRIP_H.popup });
-  if (layers.instruments) strips.push({ kind: "band", height: STRIP_H.band });
-  for (const key of INDICATOR_KEYS) {
-    if (layers[key]) strips.push({ kind: key, height: STRIP_H.indicator });
-  }
-  if (layers.pedals) strips.push({ kind: "pedals", height: STRIP_H.pedals });
-  if (layers.laser) strips.push({ kind: "laser", height: STRIP_H.laser });
-  let offset = GROUP_PAD;
-  for (const strip of strips) {
-    strip.top = offset;
-    offset += strip.height + GROUP_PAD;
-  }
-  const groupHeight = Math.max(offset + 1, BANNER_ROW_H);
-  const arms = armIdentities(intervals);
-  arms.forEach((arm, position) => {
-    rows.push({
-      kind: "arm",
-      arm,
-      top: y,
-      height: groupHeight,
-      strips,
-      sep: position < arms.length - 1,
-      segments: bandSegments(intervals, arm, typeOf),
-    });
-    y += groupHeight;
-  });
-  return { rows, height: y, arms, strips };
-}
-
-function stripRect(row, kind) {
-  const strip = row.strips.find((entry) => entry.kind === kind);
-  return strip ? { top: row.top + strip.top, height: strip.height } : null;
-}
+const RATES = [1, 2, 4, 8];
 
 function renderTimelineView(root, data, name, navigateBack) {
+  const params = hashParams();
   const state = {
     layers: loadLayers(),
     view: { t0: 0, span: 1 },
     duration: 1,
-    intervals: [],
+    time: 0,
+    model: buildModel([], () => null),
+    layout: null,
     row: null,
     marks: [],
     fps: 1,
+    tokens: parseQuery(params.get("q") || ""),
+    draft: [],
+    matches: null,
+    visible: [],
+    rows: [],
+    expanded: new Set(),
+    grouping: window.localStorage.getItem("hudini.grouping") === "instrument" ? "instrument" : "time",
+    // Play only the listed events. `playSpans` is what that plays.
+    eventsOnly: false,
+    playSpans: [],
+    listHidden: new Set(),
+    namedKinds: [],
+    side: "events",
+    openGroups: new Set(),
+    closedGroups: new Set(),
+    selected: null,
+    loop: false,
+    rate: 0,
+    current: -1,
+    readout: "",
     pendingG: false,
+    pendingZ: false,
     dragging: false,
     suppressClick: false,
-    filter: null,
-    matches: null,
-    vocabulary: [],
-    suggestions: [],
-    suggestIndex: -1,
-    cleanup: [],
+    listHover: false,
+    ready: false,
+    frame: 0,
   };
 
   const typeMap = new Map();
-  const typeOf = (name) => typeMap.get(name) || null;
+  const typeOf = (instrument) => typeMap.get(instrument) || null;
 
   // -- static skeleton -----------------------------------------------------
-  const hstats = el("span.hstats");
   const video = el("video", { preload: "metadata" });
-  const videoWrap = el("div.video-wrap", {}, video);
-  const videoHint = el("div.video-hint", { hidden: "hidden" });
-  const timecode = el("span.tc-big", { text: "00:00:00.000 " }, el("small"));
-  const zoomLabel = el("span.zoom", { text: "1.0×" });
+  const stageNote = el("div.stage-note", { hidden: "hidden" });
+  const playButton = el("button.playbtn", { title: "Play or pause (Space)", onclick: togglePlay });
+  // The current time, then the length, right before the transport.
+  const timeNow = el("b", { title: "Current time" });
+  const timeTotal = el("span", { title: "Length of the video" });
+  const clock = el("span.clock", {}, timeNow, el("i", { text: "/" }), timeTotal);
+  const rateSeg = el("span.seg", { title: "Playback speed (< / >)" });
+  // Play the listed events only: the video runs through each event in
+  // the list and jumps over what lies between them.
+  const eventsOnlyButton = el("button.toggle.events-only", { text: "Events only", onclick: toggleEventsOnly });
+  const zoomLabel = el("span.seg-label", { text: "1.0×", title: "Zoom" });
   const lanePanel = el("div.lanepanel");
-  const lanesButton = el("button.select", {
-    onclick: () => lanePanel.classList.toggle("open"),
+  const lanesButton = el("button.wide", {
+    title: "Show or hide lanes",
+    onclick: () => {
+      lanePanel.classList.toggle("open");
+      fitLanePanel();
+    },
   });
+  // The panel opens upward. In a short window it scrolls instead of
+  // going past the top of the page.
+  function fitLanePanel() {
+    if (!lanePanel.classList.contains("open")) return;
+    lanePanel.style.maxHeight = `${Math.max(120, lanesButton.getBoundingClientRect().top - 12)}px`;
+  }
+  const lanesReset = el(
+    "button",
+    {
+      title: "Back to the default lanes",
+      hidden: "hidden",
+      onclick: () => setLayers({ ...DEFAULT_LAYERS }),
+    },
+    icon("arrow_counter_clockwise", 14)
+  );
+  const kindToggles = el("span.kinds");
+  // The side panel has two faces: the events, and the case at a glance.
+  const sideTabs = el("div.tabs", { role: "tablist" });
+  const summaryPane = el("div.summary", { hidden: "hidden" });
+  // One switch with a verb: the list is in time order unless this is on.
+  const groupingSeg = el("button.toggle", {
+    title: "List the events under their instrument instead of in one time-ordered list",
+  });
+  // The filter box. The page owns the tokens.
+  const filter = createFilterBox({
+    className: "tl-filter",
+    placeholder: "Filter events",
+    unit: "events",
+    clearTitle: "Clear the filter (Esc)",
+    debounce: 90,
+    tokens: () => state.tokens,
+    vocabulary: () => state.model.vocabulary,
+    // Before anything is typed: the kinds of event and the arms.
+    whenEmpty: (option) => option.field === "kind" || option.field === "arm",
+    onCommit: (tokens) => commitTokens(tokens),
+    onRemove: (tokens) => setTokens(tokens),
+    onClear: () => setTokens([]),
+    onDraft: (text) => applyDraft(text),
+    // With nothing left to commit, Enter walks the matches, as in a
+    // find bar: Enter for the next, Shift+Enter for the previous.
+    onEnterEmpty: (shift) => stepEvent(shift ? -1 : 1),
+  });
+  const eventCount = filter.count;
+  eventCount.title = "Events in the list";
   const overviewCanvas = el("canvas");
   const miniWindow = el("div.mini-window");
+  const miniHead = el("div.mini-head");
   const ticks = el("div.ticks");
   const rail = el("div.rail");
   const plotCanvas = el("canvas");
   const playhead = el("div.playhead");
   const selectBox = el("div.selection", { hidden: "hidden" });
-  const hoverLine = el("div.hoverline", { hidden: "hidden" }, el("span.t"));
-  const plotWrap = el("div.plot-wrap", {}, plotCanvas, playhead, selectBox, hoverLine);
-  const legend = el("div.legend");
-  const colophon = el("div.colophon");
-  const tooltip = el("div.tooltip");
-  const searchInput = el("input", { type: "text", placeholder: "filter events…" });
-  const searchSuggest = el("div.suggest");
-  const searchBox = el(
-    "span.t-search",
-    {},
-    icon("magnifying_glass", 13),
-    searchInput,
-    el("kbd", { text: "/" }),
-    searchSuggest
+  const hoverLine = el("div.hoverline", { hidden: "hidden" });
+  const lanesHint = el(
+    "div.lanes-hint",
+    { hidden: "hidden" },
+    "Every lane is hidden. ",
+    el("button", { text: "Show the default lanes", onclick: () => setLayers({ ...DEFAULT_LAYERS }) })
   );
-  const filterChip = el("button.filter-chip", { hidden: "hidden", onclick: () => clearFilter() });
+  const plotWrap = el("div.plot-wrap", {}, plotCanvas, selectBox, hoverLine, playhead, lanesHint);
+  const tooltip = el("div.tooltip");
+  const eventPad = el("div.evpad");
+  const eventList = el("div.evlist", {}, eventPad);
+  const detail = el("div.detail", { hidden: "hidden" });
+  // The keys follow vim where vim has an answer: h and l move along
+  // the line (time), j and k move through the rows (events), w and b
+  // step by word (event), / searches and n repeats it, g and G are the
+  // ends, z shapes the view, y yanks.
   const keyhelp = keyHelpPanel([
+    ["Time"],
     ["Space", "play or pause"],
-    ["h / l · , / .", "one frame back / forward"],
-    ["j / k · ← / →", "5 seconds back / forward"],
-    ["w / b", "next / previous event"],
-    ["gg / G · Home / End", "video start / end"],
-    ["zi / zo · + / −", "zoom in / out at the playhead"],
+    ["h / l", "one frame back / forward"],
+    ["H / L | ← / →", "5 seconds back / forward"],
+    ["gg / G", "start / end of the video"],
+    ["1 … 9", "jump to 10% … 90% of the video"],
+    ["f", "full screen, also a double-click on the picture"],
+    ["< / >", "slower / faster playback"],
+    ["e", "play the listed events only, skipping what lies between"],
+    ["Events"],
+    ["j / k | ↓ / ↑", "next / previous event"],
+    ["w / b", "the same, as a motion along the timeline"],
+    ["/", "filter events. A minus in front excludes, as in -pedal:coag"],
+    ["control:endoscope", "as a filter: every period the camera is under control"],
+    ["n / N", "next / previous match"],
+    ["za", "fold or unfold the selected burst or group"],
+    ["o", "loop the selected event"],
+    ["y", "copy the current time"],
+    ["View"],
+    ["zi / zo | + / −", "zoom in / out at the playhead"],
     ["zz", "center on the playhead"],
     ["zf", "fit the whole video"],
-    ["i", "toggle the indicator layers"],
-    ["/", "filter events"],
+    ["zs", "zoom to the selected event"],
+    ["Esc", "close, deselect, clear the filter, then back"],
     ["?", "this overlay"],
-    ["Esc", "close, else back to the index"],
-    ["drag", "zoom into the selected span"],
-    ["double-click", "fit the whole video"],
-    ["scroll", "pan the view"],
-    ["ctrl + scroll", "zoom at the cursor"],
+    ["Mouse"],
+    ["click the picture", "play or pause"],
+    ["click the overview", "jump there"],
+    ["drag", "zoom into the dragged span"],
+    ["scroll", "zoom at the cursor, with shift to pan"],
+    ["drag a divider", "resize a pane, double-click to reset"],
   ]);
+
+  const eventsPane = el(
+    "div.events-pane",
+    {},
+    el("div.side-find", {}, filter.node, groupingSeg),
+    el("div.side-head", {}, kindToggles),
+    eventList,
+    detail
+  );
+
+  // Full screen shows the player alone: the picture with its transport.
+  const fullscreenButton = el(
+    "button.tbtn.fs",
+    { title: "Full screen (f)", onclick: toggleFullscreen },
+    icon("corners_out", 16)
+  );
+  // The transport sits centered under the video, as in a player:
+  // event steps outside, frame steps inside, play in the middle.
+  const transportButton = (title, name, size, onclick) =>
+    el("button.tbtn", { title, onclick }, icon(name, size));
+  const lanesScroll = el("div.lanes-scroll", {}, el("div.tl-row", {}, rail, plotWrap));
+  const splitRows = el("div.split.split-y", { title: "Drag to resize the timeline" });
+  const splitCols = el("div.split.split-x", { title: "Drag to resize the event list" });
+  const workspace = el(
+    "div.ws",
+    {},
+    el(
+      "div.ws-top",
+      {},
+      // The player: the video with its transport below.
+      el(
+        "div.player",
+        {},
+        el("div.stage", {}, video, stageNote),
+        el(
+          "div.transport",
+          {},
+          // Left of the buttons: the keys' help at the edge, the
+          // clock against the buttons. Right of them: the speed.
+          el(
+            "span.tr-left",
+            {},
+            el(
+              "button.btn",
+              { title: "Keyboard shortcuts (?)", onclick: () => keyhelp.toggleOpen() },
+              icon("keyboard", 16),
+              "Keys"
+            ),
+            el("span.grow"),
+            clock
+          ),
+          el(
+            "span.tl-center",
+            {},
+            transportButton("Previous event (k)", "skip_back", 18, () => stepEvent(-1)),
+            transportButton("One frame back (h)", "caret_left", 18, () => seek(state.time - 1 / state.fps)),
+            playButton,
+            transportButton("One frame forward (l)", "caret_right", 18, () => seek(state.time + 1 / state.fps)),
+            transportButton("Next event (j)", "skip_forward", 18, () => stepEvent(1))
+          ),
+          el("span.tr-right", {}, eventsOnlyButton, rateSeg, fullscreenButton)
+        )
+      ),
+      splitCols,
+      el(
+        "aside.side",
+        {},
+        sideTabs,
+        eventsPane,
+        summaryPane
+      )
+    ),
+    splitRows,
+    el(
+      "div.tl",
+      {},
+      el(
+        "div.tl-row.tl-head",
+        {},
+        // The cell above the arm tiles: which lanes show, and how far
+        // the ruler beside it is zoomed.
+        el(
+          "div.tc-cell",
+          {},
+          el("span.seg.railseg", {}, lanesButton, lanesReset),
+          lanePanel,
+          el(
+            "span.seg.railseg",
+            {},
+            el("button", { title: "Zoom out (−)", onclick: () => zoomBy(2) }, icon("magnifying_glass_minus", 14)),
+            zoomLabel,
+            el("button", { title: "Zoom in (+)", onclick: () => zoomBy(0.5) }, icon("magnifying_glass_plus", 14)),
+            el(
+              "button",
+              { title: "Fit the whole video (zf)", onclick: () => setView(0, state.duration) },
+              icon("arrows_out_line_horizontal", 14)
+            )
+          )
+        ),
+        el("div", {}, el("div.overview-wrap", {}, overviewCanvas, miniWindow, miniHead), ticks)
+      ),
+      lanesScroll
+    )
+  );
+
+  // -- pane sizes ----------------------------------------------------------
+  // Two splitters: the timeline's height and the event list's width.
+  // The sizes are the person's, remembered per browser, and never
+  // change with what the panes hold.
+  const LAYOUT_STORE = "hudini.panes";
+  const panes = { timeline: null, side: null };
+  try {
+    Object.assign(panes, JSON.parse(window.localStorage.getItem(LAYOUT_STORE) || "{}"));
+  } catch {
+    // An unreadable store only costs the remembered sizes.
+  }
+
+  function applyPanes() {
+    const room = window.innerHeight - 48;
+    const timeline = Math.max(230, Math.min(room - 150, panes.timeline ?? Math.round(room * 0.5)));
+    // The player keeps room for its transport.
+    const side = Math.max(280, Math.min(window.innerWidth - 760, panes.side ?? 400));
+    root.style.setProperty("--tl-h", `${timeline}px`);
+    root.style.setProperty("--side-w", `${side}px`);
+  }
+
+  function dragSplit(handle, read) {
+    handle.addEventListener("mousedown", (down) => {
+      if (down.button !== 0) return;
+      down.preventDefault();
+      handle.classList.add("dragging");
+      const move = (moved) => {
+        Object.assign(panes, read(moved));
+        applyPanes();
+        onResize();
+      };
+      const stop = () => {
+        handle.classList.remove("dragging");
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", stop);
+        try {
+          window.localStorage.setItem(LAYOUT_STORE, JSON.stringify(panes));
+        } catch {
+          // The sizes still hold for this visit.
+        }
+      };
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", stop);
+    });
+    // A double click returns the pane to its default size.
+    handle.addEventListener("dblclick", () => {
+      Object.assign(panes, read(null));
+      applyPanes();
+      onResize();
+      window.localStorage.setItem(LAYOUT_STORE, JSON.stringify(panes));
+    });
+  }
+  dragSplit(splitRows, (moved) => ({ timeline: moved ? window.innerHeight - moved.clientY : null }));
+  dragSplit(splitCols, (moved) => ({ side: moved ? window.innerWidth - moved.clientX : null }));
+  applyPanes();
+
+  const leaf = name.slice(name.lastIndexOf("/") + 1);
+  const folders = name.includes("/") ? name.slice(0, name.lastIndexOf("/")).split("/") : [];
+  // The title sits centered over the video: the header shares the
+  // workspace's columns, so its first cell is exactly as wide as the
+  // stage below it.
+  const title = el("span.vtitle", { title: name });
+  // Each folder of the path lists the archive's videos under it.
+  folders.forEach((folder, depth) => {
+    const path = folders.slice(0, depth + 1).join("/");
+    const part = navigateBack
+      ? el("button.vfolder", {
+          text: folder,
+          title: `List the videos in ${path}`,
+          onclick: () => {
+            window.location.hash = `#/?q=${encodeURIComponent(`name:"${path}"`)}`;
+          },
+        })
+      : el("span.vfolder", { text: folder });
+    title.append(part, el("span.sep", { text: "/" }));
+  });
+  title.append(el("b", { text: leaf }));
 
   root.replaceChildren(
     el(
-      "header.page-header",
+      "header.topbar.viewer",
       {},
-      el("span.brand", {}, "hudini", el("small", { text: name })),
-      el("span"),
-      el("span.h-right", {}, hstats)
-    ),
-    el(
-      "div.tl-shell",
-      {},
-      videoWrap,
-      videoHint,
       el(
-        "div.transport",
+        "div.tb-stage",
         {},
-        el("span.t-left", {}, lanesButton, lanePanel, searchBox, filterChip),
-        timecode,
-        el(
-          "span.t-right",
-          {},
-          zoomLabel,
-          el("button.plain", { text: "Fit", onclick: () => setView(0, state.duration) }),
-          el(
-            "button.iconbtn",
-            { title: "Keyboard shortcuts (?)", onclick: () => keyhelp.classList.toggle("open") },
-            icon("question_mark_circle", 17)
-          )
-        )
+        brandMark(navigateBack),
+        navigateBack
+          ? el("button.back", { title: "Back to the archive (Esc)", onclick: navigateBack }, icon("arrow_left", 13), "Archive")
+          : null,
+        title
       ),
-      el("div.overview-row", {}, el("div.overview-wrap", {}, overviewCanvas, miniWindow)),
-      ticks,
-      el("div.lanes", {}, rail, plotWrap),
-      legend,
-      colophon
+      el("span"),
+      el("div.tb-side")
     ),
+    workspace,
     tooltip,
     keyhelp
   );
 
-  // -- layers --------------------------------------------------------------
-  function paintLanePanel() {
-    const on = LAYERS.filter((layer) => state.layers[layer.key]).length;
-    lanesButton.replaceChildren(
-      `Lanes ${on}/${LAYERS.length} `,
-      el("span.chev", {}, icon("chevron_down", 11))
-    );
-    lanePanel.replaceChildren(
-      ...LAYERS.map((layer) =>
-        el(
-          `button.lanerow${state.layers[layer.key] ? ".on" : ""}`,
-          { onclick: () => toggleLayer(layer.key) },
-          icon(state.layers[layer.key] ? "eye" : "eye_slash", 13),
-          layer.label
-        )
+  // -- time ----------------------------------------------------------------
+  // state.time is the truth. The video follows it on a seek and leads
+  // it during playback. Without a video file the lanes still scrub.
+  function seek(t, options) {
+    state.time = Math.max(0, Math.min(state.duration, t));
+    if (state.ready) video.currentTime = state.time;
+    if (!options || options.reveal !== false) revealTime(state.time);
+    onTime();
+    saveUrl();
+  }
+
+  function revealTime(t) {
+    const { t0, span } = state.view;
+    if (t < t0 || t > t0 + span) setView(t - span / 2, span);
+  }
+
+  function toggleFullscreen() {
+    const player = video.closest(".player");
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (player.requestFullscreen) {
+      player.requestFullscreen().catch(() => toast("Full screen is not available here"));
+    }
+  }
+
+  function onFullscreenChange() {
+    fullscreenButton.replaceChildren(icon(document.fullscreenElement ? "corners_in" : "corners_out", 16));
+    onResize();
+  }
+
+  function togglePlay() {
+    if (!state.ready) return;
+    if (!video.paused) return video.pause();
+    // Playing the listed events only starts at an event: the one the
+    // playhead is in or the next, or the first again after the last.
+    if (state.eventsOnly && state.playSpans.length && !state.loop) {
+      const span = spanFrom(state.playSpans, state.time) || state.playSpans[0];
+      if (state.time < span.t0 || state.time >= span.t1) seek(span.t0);
+    }
+    // A pause that follows at once interrupts the start. That is not
+    // an error.
+    return video.play().catch(() => {});
+  }
+
+  function toggleEventsOnly() {
+    state.eventsOnly = !state.eventsOnly;
+    paintEventsOnly();
+  }
+
+  function paintEventsOnly() {
+    const spans = state.playSpans;
+    const total = spans.reduce((sum, span) => sum + span.t1 - span.t0, 0);
+    eventsOnlyButton.classList.toggle("on", state.eventsOnly);
+    eventsOnlyButton.setAttribute("aria-pressed", String(state.eventsOnly));
+    eventsOnlyButton.disabled = !spans.length;
+    eventsOnlyButton.title = spans.length
+      ? `Play the listed events only and skip what lies between them (e). ` +
+        `${state.visible.length.toLocaleString("en")} ${state.visible.length === 1 ? "event" : "events"}, ` +
+        `${formatDuration(total)} of ${formatDuration(state.duration)}.`
+      : "Play the listed events only: the list is empty";
+  }
+
+  function setRate(position) {
+    state.rate = Math.max(0, Math.min(RATES.length - 1, position));
+    video.playbackRate = RATES[state.rate];
+    rateSeg.replaceChildren(
+      ...RATES.map((rate, index) =>
+        el(`button${index === state.rate ? ".on" : ""}`, { text: `${rate}×`, onclick: () => setRate(index) })
       )
     );
+  }
+
+  function zoomBy(factor) {
+    const { span } = state.view;
+    setView(state.time - (span * factor) / 2, span * factor);
+  }
+
+  function paintPlayButton() {
+    playButton.replaceChildren(icon(video.paused ? "play_fill" : "pause_fill", 14));
+  }
+
+  // One animation frame while the video plays: follow the playhead,
+  // page the view when it leaves, and wrap the loop.
+  function tick() {
+    state.frame = 0;
+    if (video.paused) return;
+    state.time = video.currentTime;
+    const selected = state.selected;
+    if (state.loop && selected) {
+      const end = Math.max(selected.t1, selected.t0 + 1);
+      if (state.time >= end || state.time < selected.t0 - 0.05) {
+        video.currentTime = selected.t0;
+        state.time = selected.t0;
+      }
+    } else if (state.eventsOnly && state.playSpans.length) {
+      // Between two listed events: on to the next. After the last:
+      // done.
+      const span = spanFrom(state.playSpans, state.time);
+      if (!span) {
+        video.pause();
+        return;
+      }
+      if (state.time < span.t0) {
+        video.currentTime = span.t0;
+        state.time = span.t0;
+      }
+    }
+    // The view pages along when the playhead runs out of it. A view
+    // the user moved away is left alone until the playhead is back in
+    // it: looking elsewhere while the video plays is allowed.
+    const { t0, span } = state.view;
+    const inView = state.time >= t0 && state.time <= t0 + span;
+    if (!inView && state.inView) setView(state.time - span * 0.05, span);
+    state.inView = state.time >= state.view.t0 && state.time <= state.view.t0 + state.view.span;
+    onTime();
+    state.frame = window.requestAnimationFrame(tick);
+  }
+
+  function onTime() {
+    positionPlayhead();
+    paintReadout();
+    paintCurrentEvent();
+  }
+
+  // -- layers --------------------------------------------------------------
+  function paintLanePanel() {
+    const rows = LAYERS.map((layer) =>
+      el(
+        `button.lanerow${state.layers[layer.key] ? ".on" : ""}`,
+        { onclick: () => setLayers({ [layer.key]: !state.layers[layer.key] }) },
+        icon(state.layers[layer.key] ? "eye" : "eye_slash", 13),
+        layer.label
+      )
+    );
+    const on = LAYERS.filter((layer) => state.layers[layer.key]).length;
+    lanesButton.replaceChildren(
+      icon("stack", 14),
+      el("span", { text: "Lanes" }),
+      el("span.fig", { text: `${on} of ${LAYERS.length}` })
+    );
+    lanesButton.classList.toggle("on", on === 0);
+    const isDefault = LAYERS.every((layer) => state.layers[layer.key] === DEFAULT_LAYERS[layer.key]);
+    const all = Object.fromEntries(LAYERS.map((layer) => [layer.key, true]));
+    const shortcuts = el("div.lane-actions");
     if (on < LAYERS.length) {
-      lanePanel.append(
-        el("button.lanerow.all", { onclick: showAllLanes }, icon("eye", 13), "Show all")
+      shortcuts.append(el("button.btn", { text: "Show all", onclick: () => setLayers(all) }));
+    }
+    if (!isDefault) {
+      shortcuts.append(
+        el("button.btn", { text: "Default lanes", onclick: () => setLayers({ ...DEFAULT_LAYERS }) })
       );
     }
+    lanePanel.replaceChildren(...rows, shortcuts, legendNode());
+    lanesReset.hidden = isDefault;
+    // With every lane hidden the plot is blank. Say why, and offer the way back.
+    lanesHint.hidden = on > 0;
   }
 
-  function showAllLanes() {
-    for (const layer of LAYERS) state.layers[layer.key] = true;
-    window.localStorage.setItem(LAYER_STORE, JSON.stringify(state.layers));
-    paintLanePanel();
-    layoutAndDraw();
-  }
-
-  function toggleLayer(key) {
-    state.layers[key] = !state.layers[key];
-    window.localStorage.setItem(LAYER_STORE, JSON.stringify(state.layers));
-    paintLanePanel();
-    layoutAndDraw();
-  }
-
-  function toggleIndicators() {
-    const anyOff = INDICATOR_KEYS.some((key) => !state.layers[key]);
-    for (const key of INDICATOR_KEYS) state.layers[key] = anyOff;
-    window.localStorage.setItem(LAYER_STORE, JSON.stringify(state.layers));
-    paintLanePanel();
-    layoutAndDraw();
-  }
-
-  // -- search --------------------------------------------------------------
-  // Folded text is the match space: lowercase, umlauts and ß flattened,
-  // hyphenated line breaks joined, punctuation collapsed to single
-  // spaces. OCR variants of one popup
-  // ("gemäss", "gemass", "schneidefunk- tion") fold to one form, so a
-  // query in any spelling finds them all.
-  function foldText(text) {
-    return String(text)
-      .toLowerCase()
-      .replace(/(\w)-\s+(\w)/g, "$1$2")
-      .replace(/ß/g, "ss")
-      .normalize("NFKD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .replace(/[^a-z0-9]+/g, " ")
-      .trim();
-  }
-
-  // One pass builds a folded haystack per run and the suggestion
-  // vocabulary: only things this log contains, with counts. Suggestions
-  // carry a canonical needle so labels can be pretty ("Off-screen")
-  // while the match runs on folded text. Entries dedup by needle, so
-  // popup spelling variants merge into one suggestion.
-  function buildSearchIndex() {
-    const vocabulary = new Map();
-    const note = (kind, label, needle) => {
-      const key = `${kind}|${needle}`;
-      const entry = vocabulary.get(key) || { kind, label, needle, count: 0 };
-      entry.count += 1;
-      vocabulary.set(key, entry);
-    };
-    for (const run of state.intervals) {
-      const type = run.lane === "instrument" ? typeOf(run.value) : null;
-      run.search = foldText(`${run.lane} ${run.value ?? ""} ${type ?? ""}`);
-      if (run.lane === "instrument" && run.value) {
-        note("instrument", titleCase(run.value), foldText(run.value));
-      } else if (run.lane === "pedal_yellow" || run.lane === "pedal_blue") {
-        const fallback = run.lane === "pedal_yellow" ? "Yellow press" : "Blue press";
-        note("pedal", run.value ? run.value.toUpperCase() : fallback, foldText(run.value || run.lane));
-      } else if (run.lane === "laser") note("lane", "Laser", "laser");
-      else if (run.lane === "offscreen") note("lane", "Off-screen", "offscreen");
-      else if (run.lane === "tool_association") {
-        note("lane", "Tool Association", foldText("tool_association"));
-      } else if (run.lane === "popup") {
-        note("lane", "Popups", "popup");
-        if (run.value) note("popup", run.value, foldText(run.value));
-      } else if (run.lane === "no_ui") note("lane", "No UI", foldText("no_ui"));
-      else if (run.lane === "status" && run.value === "warning") {
-        note("lane", "Warning", "warning");
-      }
-    }
-    state.vocabulary = [...vocabulary.values()].sort((a, b) => b.count - a.count);
-  }
-
-  function applyFilter(needle, label) {
-    needle = foldText(needle);
-    state.matches = new Set(state.intervals.filter((run) => run.search.includes(needle)));
-    state.filter = { needle, label };
-    // A filter states intent: matches on a hidden lane turn that lane on
-    // instead of filtering into a blank view.
-    let revealed = false;
-    for (const run of state.matches) {
-      if (visibleEvent(run)) continue;
-      const layer =
-        run.lane === "status"
-          ? run.value === "warning"
-            ? "warning"
-            : "instruments"
-          : LANE_LAYER[run.lane];
-      if (layer && !state.layers[layer]) {
-        state.layers[layer] = true;
-        revealed = true;
-      }
-    }
-    filterChip.hidden = false;
-    filterChip.replaceChildren(`${label} · ${state.matches.size}`, el("span.x", { text: "✕" }));
-    searchBox.hidden = true;
-    searchSuggest.classList.remove("open");
-    searchInput.value = "";
-    searchInput.blur();
-    if (revealed) {
+  function setLayers(changes) {
+    Object.assign(state.layers, changes);
+    try {
       window.localStorage.setItem(LAYER_STORE, JSON.stringify(state.layers));
-      paintLanePanel();
-      layoutAndDraw();
-    } else draw();
-    const next = eventBoundaries().find((t) => t > (video.currentTime || 0) + 1e-6);
-    if (next !== undefined) seek(next);
+    } catch {
+      // The choice still holds for this visit.
+    }
+    paintLanePanel();
+    refreshEvents();
+    layoutAndDraw();
   }
 
-  function clearFilter() {
-    if (!state.filter) return;
-    state.filter = null;
-    state.matches = null;
-    filterChip.hidden = true;
-    searchBox.hidden = false;
+  // The legend lives in the lanes menu: the mark grammar, then the
+  // instrument classes this case uses.
+  function legendNode() {
+    const legend = el("div.legend");
+    const group = (label, entries) => {
+      if (!entries.length) return;
+      const items = el("div.lg-items");
+      for (const [style, text] of entries) {
+        items.append(el("span.item", {}, el("span.sw", { style }), text));
+      }
+      legend.append(el("div.lg-label", { text: label }), items);
+    };
+    group("Instrument band", [
+      [`background:${INK.secondary};height:10px`, "Under control"],
+      [`background:${INK.secondary};opacity:${MOUNTED_ALPHA};height:4px;margin-top:6px`, "Mounted, idle"],
+    ]);
+    group("Marks", [
+      [`background:${MARK.pedalYellow}`, "Yellow press"],
+      [`background:${MARK.pedalBlue}`, "Blue press"],
+      [`background:${MARK.laser}`, "Laser on"],
+      [`background:${MARK.popupMark}`, "Popup / banner"],
+      [`background:${MARK.warning}`, "Warning"],
+      [`background:repeating-linear-gradient(135deg, ${MARK.warning} 0 3px, #451a03 3px 6px)`, "Off-screen"],
+    ]);
+    const classes = [];
+    const seen = new Set();
+    for (const event of state.model.events) {
+      if (event.kind !== "instrument" || seen.has(event.type)) continue;
+      seen.add(event.type);
+      classes.push([`background:${event.color}`, classLabel(event.type)]);
+    }
+    group("Instrument classes", classes);
+    return legend;
+  }
+
+  // -- filter --------------------------------------------------------------
+  // The list has its own switches, one per kind of event. They thin
+  // the list only. The Lanes menu decides which lanes are drawn.
+  const LIST_KINDS = [
+    { key: "instrument", kind: "instrument", name: "Instrument changes" },
+    { key: "control", kind: "control", name: "Periods under control (the arm follows the surgeon's hand)" },
+    { key: "pedal", kind: "pedal", name: "Pedal presses" },
+    { key: "popup", kind: "popup", name: "Popups" },
+    { key: "banner", kind: "banner", name: "Banners" },
+    { key: "laser", kind: "laser", name: "Laser", color: MARK.laser },
+    { key: "noui", kind: "noui", name: "Spans without the interface" },
+    { key: "offscreen", kind: "offscreen", name: "Off-screen" },
+    { key: "association", kind: "association", name: "Tool association" },
+    { key: "warning", kind: "warning", name: "Warnings", color: MARK.warning },
+  ];
+  const LIST_STORE = "hudini.listKinds";
+  // The store holds the kinds switched off and the kinds it knew of
+  // when it was written. A kind that is off until asked for starts
+  // off for a store that never heard of it.
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(LIST_STORE) || "{}");
+    const hidden = stored.hidden || [];
+    const known = stored.known || [];
+    for (const key of hidden) state.listHidden.add(key);
+    for (const key of OPT_IN_KINDS) if (!known.includes(key)) state.listHidden.add(key);
+  } catch {
+    for (const key of OPT_IN_KINDS) state.listHidden.add(key);
+  }
+
+  function listKey(event) {
+    return event.kind;
+  }
+
+  // A kind is listed when its switch is on, or while the filter asks
+  // for it by name: "control:endoscope" lists control periods without
+  // changing the switch, and they leave the list with the filter.
+  function kindListed(key) {
+    return !state.listHidden.has(key) || state.namedKinds.includes(key);
+  }
+
+  function eventVisible(event) {
+    return kindListed(listKey(event));
+  }
+
+  // The event list follows the filter tokens and its own kind
+  // switches. The dimming in the lanes follows the filter tokens.
+  function refreshEvents() {
+    // The words still being typed filter too: the list narrows with
+    // every keystroke, before anything is committed as a token.
+    const tokens = [...state.tokens, ...state.draft];
+    const filtering = tokens.length > 0;
+    state.namedKinds = OPT_IN_KINDS.filter((kind) => namesKind(tokens, kind));
+    const matching = filtering
+      ? state.model.events.filter((event) => eventMatches(event, tokens))
+      : state.model.events;
+    state.matches = filtering ? new Set(matching) : null;
+    // The selection belongs to the list: once the filter leaves it
+    // out, nothing is selected.
+    const selected = state.selected;
+    if (selected && filtering) {
+      const members = selected.burst ? selected.children : [selected];
+      if (!members.some((event) => state.matches.has(event))) {
+        state.selected = null;
+        state.loop = false;
+        paintDetail();
+      }
+    }
+    state.visible = matching.filter(eventVisible);
+    // The count sits in the filter box, as in a find bar: all events,
+    // or how many of them the filter and the kind switches leave.
+    // A kind that is off until asked for is not part of "all events"
+    // while it is off: a plain list reads "797", not "797 of 1,260".
+    const total = state.model.events.filter(
+      (event) => !(OPT_IN_KINDS.includes(event.kind) && !kindListed(event.kind))
+    ).length;
+    eventCount.textContent =
+      state.visible.length === total
+        ? total.toLocaleString("en")
+        : `${state.visible.length.toLocaleString("en")} of ${total.toLocaleString("en")}`;
+    state.playSpans = playSpans(state.visible, state.duration);
+    paintEventsOnly();
+    paintKindToggles();
+    layoutRows();
+  }
+
+  // A filter is a question, and the grouped list must answer it in
+  // view: while one is set, every group that holds a match is open
+  // unless it was closed by hand. Without a filter a group is closed
+  // unless it was opened by hand.
+  function filtering() {
+    return state.tokens.length + state.draft.length > 0;
+  }
+
+  function groupOpen(id) {
+    return filtering() ? !state.closedGroups.has(id) : state.openGroups.has(id);
+  }
+
+  function toggleGroup(id) {
+    const set = filtering() ? state.closedGroups : state.openGroups;
+    if (set.has(id)) set.delete(id);
+    else set.add(id);
+    layoutRows();
+  }
+
+  // The list rows follow the visible events: bursts fold, and an
+  // expanded burst lists its presses.
+  function layoutRows() {
+    state.rows =
+      state.grouping === "instrument"
+        ? instrumentRows(state.visible, state.expanded, groupOpen)
+        : listRows(state.visible, state.expanded);
+    state.current = -1;
+    eventPad.style.height = `${state.rows.length * EVENT_ROW_H}px`;
+    paintEventRows();
+    paintCurrentEvent();
+  }
+
+  // -- side panel faces ----------------------------------------------------
+  function showSide(face) {
+    state.side = face;
+    eventsPane.hidden = face !== "events";
+    summaryPane.hidden = face !== "summary";
+    sideTabs.replaceChildren(
+      ...[
+        ["events", "Events"],
+        ["summary", "Summary"],
+      ].map(([key, label]) =>
+        el(`button${face === key ? ".on" : ""}`, {
+          text: label,
+          role: "tab",
+          "aria-selected": String(face === key),
+          onclick: () => showSide(key),
+        })
+      )
+    );
+    if (face === "summary") paintSummary();
+    else paintEventRows();
+  }
+
+  // The case at a glance. A click on a row filters the events to it.
+  function paintSummary() {
+    const filterTo = (tokens, reveal) => {
+      showSide("events");
+      commitTokens(tokens, reveal);
+    };
+    const parts = caseSummaryParts(state.model, state.duration, {
+      hint: { instrument: "Click to list its events.", action: "Click to list them." },
+      pick: {
+        instrument: (name) => filterTo([{ field: "instrument", text: foldText(name) }], ["instrument"]),
+        action: (name, label) =>
+          filterTo(
+            [
+              { field: "instrument", text: foldText(name) },
+              { field: "pedal", text: foldText(label) },
+            ],
+            ["pedal"]
+          ),
+      },
+    });
+    summaryPane.replaceChildren(...parts.facts, ...parts.instruments, ...parts.pedals);
+  }
+
+  function paintGrouping() {
+    const on = state.grouping === "instrument";
+    groupingSeg.textContent = "Group by instrument";
+    groupingSeg.classList.toggle("on", on);
+    groupingSeg.setAttribute("aria-pressed", String(on));
+  }
+
+  function toggleGrouping() {
+    state.grouping = state.grouping === "instrument" ? "time" : "instrument";
+    try {
+      window.localStorage.setItem("hudini.grouping", state.grouping);
+    } catch {
+      // The choice still holds for this visit.
+    }
+    eventList.scrollTop = 0;
+    paintGrouping();
+    layoutRows();
+  }
+
+  // One switch per event kind this log has. It does not touch the lanes.
+  function paintKindToggles() {
+    // The figures are the case's summary and follow the filter: how
+    // many events of each kind there are, or how many of them match.
+    const pool = state.matches ? [...state.matches] : state.model.events;
+    const present = new Set(state.model.events.map(listKey));
+    const counts = new Map();
+    for (const event of pool) counts.set(listKey(event), (counts.get(listKey(event)) || 0) + 1);
+    const names = new Set(pool.filter((event) => event.kind === "instrument").map((event) => event.label));
+    const nodes = [];
+    for (const entry of LIST_KINDS) {
+      if (!present.has(entry.key)) continue;
+      const on = kindListed(entry.key);
+      const count = counts.get(entry.key) || 0;
+      let title = `${entry.name}: ${count.toLocaleString("en")}`;
+      if (entry.key === "instrument") title = `${names.size} instruments, mounted ${count} times`;
+      const mark = icon(on ? `${KIND_ICON[entry.kind]}_fill` : KIND_ICON[entry.kind], 14);
+      if (on && entry.color) mark.style.color = entry.color;
+      nodes.push(
+        el(
+          `button.kind${on ? ".on" : ""}`,
+          {
+            title: `${title}. Click to ${on ? "leave them out of" : "show them in"} the list.`,
+            onclick: () => {
+              if (on) state.listHidden.add(entry.key);
+              else state.listHidden.delete(entry.key);
+              saveListKinds();
+              refreshEvents();
+              draw();
+            },
+          },
+          mark,
+          el("span", { text: count.toLocaleString("en") })
+        )
+      );
+    }
+    kindToggles.replaceChildren(...nodes);
+  }
+
+  function setTokens(tokens) {
+    state.tokens = tokens;
+    state.draft = [];
+    // A filter states intent: matches on a hidden lane turn that lane
+    // on instead of filtering into a blank view.
+    const reveal = {};
+    if (tokens.length) {
+      for (const event of state.model.events) {
+        const layer = KIND_LAYER[event.kind];
+        if (layer && !state.layers[layer] && eventMatches(event, tokens)) reveal[layer] = true;
+      }
+    }
+    filter.paint();
+    if (Object.keys(reveal).length) setLayers(reveal);
+    else {
+      refreshEvents();
+      draw();
+    }
+    saveUrl();
+  }
+
+  // The typed text, applied live. Committing it (Enter, or picking a
+  // suggestion) turns it into a token and puts it in the address.
+  function applyDraft(text) {
+    state.draft = parseQuery(text);
+    refreshEvents();
     draw();
   }
 
-  // A mark survives the dim when no filter is set, when it is a matching
-  // run, when any merged member matches (popup blocks), or — for band
-  // segments, which are not runs — when its instrument name matches.
-  function markMatches(mark) {
-    if (!state.matches) return true;
-    if (mark.members) return mark.members.some((member) => state.matches.has(member));
-    if (mark.search !== undefined) return state.matches.has(mark);
-    return foldText(mark.name || "").includes(state.filter.needle);
+  // Committing a filter (Enter, a picked suggestion, a click in the
+  // summary) selects the next match from the playhead and seeks to it.
+  // Typing or removing a token does not move the playhead.
+  //
+  // `reveal` names kinds the caller means to see, switched on here. If
+  // every match is of a switched-off kind, those kinds come back on, so
+  // a committed filter never shows an empty list.
+  function commitTokens(tokens, reveal = []) {
+    state.closedGroups.clear();
+    for (const kind of reveal) state.listHidden.delete(kind);
+    setTokens(tokens);
+    if (!state.visible.length && state.matches && state.matches.size) showHiddenMatches();
+    else if (reveal.length) saveListKinds();
+    const matches = state.visible;
+    if (!matches.length) return;
+    const next = matches.find((event) => event.t0 >= state.time - 1e-6) || matches[0];
+    const row = state.rows.find((entry) => entry.burst && entry.children.includes(next));
+    selectEvent(row || next, { seek: true });
   }
 
-  function paintSuggest() {
-    const query = foldText(searchInput.value);
-    state.suggestions = state.vocabulary
-      .filter((option) => option.needle.includes(query) || foldText(option.label).includes(query))
-      .slice(0, 8);
-    if (state.suggestIndex >= state.suggestions.length) {
-      state.suggestIndex = state.suggestions.length - 1;
+  function saveListKinds() {
+    try {
+      window.localStorage.setItem(
+        LIST_STORE,
+        JSON.stringify({ hidden: [...state.listHidden], known: LIST_KINDS.map((entry) => entry.key) })
+      );
+    } catch {
+      // The choice still holds for this visit.
     }
-    searchSuggest.replaceChildren(
-      ...state.suggestions.map((option, index) =>
-        el(
-          `button.suggest-row${index === state.suggestIndex ? ".sel" : ""}`,
-          { onclick: () => applyFilter(option.needle, option.label) },
-          el("small", { text: option.kind }),
-          el("span.sg-label", { text: option.label }),
-          el("span.sg-count", { text: String(option.count) })
-        )
-      )
-    );
-    searchSuggest.classList.toggle("open", state.suggestions.length > 0);
   }
 
-  function onSearchKey(event) {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const count = state.suggestions.length;
-      if (count) {
-        const step = event.key === "ArrowDown" ? 1 : -1;
-        state.suggestIndex =
-          state.suggestIndex === -1 && step === -1
-            ? count - 1
-            : (state.suggestIndex + step + count) % count;
+  // Switch back on every kind that holds a match of the filter.
+  function showHiddenMatches() {
+    for (const event of state.matches || []) state.listHidden.delete(listKey(event));
+    saveListKinds();
+    refreshEvents();
+    draw();
+  }
+
+  // -- event list ----------------------------------------------------------
+  function isSelected(row) {
+    const selected = state.selected;
+    if (!selected) return false;
+    if (row === selected || row.event === selected) return true;
+    if (row.group) return !groupOpen(row.id) && row.events.includes(selected);
+    return Boolean(row.burst && !state.expanded.has(row.id) && row.children.includes(selected));
+  }
+
+  function eventRow(row, position) {
+    const top = position * EVENT_ROW_H;
+    if (row.group) {
+      return groupRowNode(row, {
+        top,
+        open: groupOpen(row.id),
+        selected: isSelected(row),
+        onToggle: () => toggleGroup(row.id),
+      });
+    }
+    return eventRowNode(row, {
+      top,
+      selected: isSelected(row),
+      current: position === state.current,
+      grouped: state.grouping === "instrument",
+      unfolded: Boolean(row.burst && state.expanded.has(row.id)),
+      onSelect: (event) => selectEvent(event, { seek: true }),
+      onToggle: () => {
+        if (state.expanded.has(row.id)) state.expanded.delete(row.id);
+        else state.expanded.add(row.id);
+        layoutRows();
+      },
+    });
+  }
+
+  // Only the rows in view exist: the list stays light for any log.
+  function paintEventRows() {
+    const first = Math.max(0, Math.floor(eventList.scrollTop / EVENT_ROW_H) - 6);
+    const last = Math.min(
+      state.rows.length,
+      first + Math.ceil((eventList.clientHeight || 400) / EVENT_ROW_H) + 12
+    );
+    const rows = [];
+    for (let position = first; position < last; position += 1) {
+      rows.push(eventRow(state.rows[position], position));
+    }
+    eventPad.replaceChildren(...rows);
+    if (!state.rows.length && state.row) {
+      // An empty list says why, and where the way out is when there
+      // is one: matches of a kind that is switched off.
+      const hidden = state.matches ? state.matches.size : state.model.events.length;
+      const filtered = state.tokens.length + state.draft.length > 0;
+      const note = el("div.ev-empty");
+      if (hidden > 0) {
+        note.append(
+          filtered
+            ? `${hidden.toLocaleString("en")} ${hidden === 1 ? "match is" : "matches are"} of a kind that is switched off above. `
+            : "Every kind of event is switched off above. ",
+          el("button", {
+            text: filtered ? "Show them" : "Show all kinds",
+            onclick: () => {
+              if (filtered) showHiddenMatches();
+              else {
+                state.listHidden.clear();
+                for (const kind of OPT_IN_KINDS) state.listHidden.add(kind);
+                saveListKinds();
+                refreshEvents();
+                draw();
+              }
+            },
+          })
+        );
+      } else note.textContent = filtered ? "No event matches the filter." : "This log has no events.";
+      eventPad.append(note);
+    }
+  }
+
+  function scrollEventIntoView(position) {
+    const top = position * EVENT_ROW_H;
+    const height = eventList.clientHeight;
+    if (top < eventList.scrollTop + EVENT_ROW_H) eventList.scrollTop = Math.max(0, top - height / 3);
+    else if (top + EVENT_ROW_H * 2 > eventList.scrollTop + height) eventList.scrollTop = top - height * 0.6;
+  }
+
+  // The current row: the last one in the list that started at or
+  // before the playhead.
+  function paintCurrentEvent() {
+    const rows = state.rows;
+    let current = -1;
+    if (state.grouping === "instrument" || state.expanded.size) {
+      // Grouped rows and unfolded bursts are not in time order: take
+      // the latest start.
+      let latest = -Infinity;
+      rows.forEach((row, position) => {
+        if (row.group || row.t0 > state.time + 1e-6 || row.t0 < latest) return;
+        latest = row.t0;
+        current = position;
+      });
+    } else {
+      let low = 0;
+      let high = rows.length;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        if (rows[mid].t0 <= state.time + 1e-6) low = mid + 1;
+        else high = mid;
       }
-      paintSuggest();
-    } else if (event.key === "Enter") {
-      const chosen = state.suggestions[state.suggestIndex];
-      const query = searchInput.value.trim();
-      if (chosen) applyFilter(chosen.needle, chosen.label);
-      else if (query) applyFilter(query.toLowerCase(), query);
-    } else if (event.key === "Escape") {
-      searchInput.blur();
+      current = low - 1;
+    }
+    if (current === state.current) return;
+    state.current = current;
+    if (current >= 0 && !state.listHover) scrollEventIntoView(current);
+    paintEventRows();
+  }
+
+  function selectEvent(event, options) {
+    state.selected = event;
+    if (!event) state.loop = false;
+    if (event && options && options.seek) seek(event.t0);
+    const position = event ? state.rows.findIndex(isSelected) : -1;
+    if (position >= 0) scrollEventIntoView(position);
+    paintDetail();
+    paintEventRows();
+    draw();
+  }
+
+  // Stepping is always in time, whatever order the list is in: to
+  // the nearest row that starts after the playhead, or before it. A
+  // folded burst is one step. In the grouped list every event is.
+  function stepEvent(delta) {
+    const rows = state.grouping === "instrument" ? state.visible : state.rows;
+    let best = null;
+    for (const row of rows) {
+      const ahead = delta > 0 ? row.t0 > state.time + 1e-6 : row.t0 < state.time - 1e-6;
+      if (!ahead) continue;
+      if (best === null || (delta > 0 ? row.t0 < best.t0 : row.t0 >= best.t0)) best = row;
+    }
+    if (best) selectEvent(best.event || best, { seek: true });
+  }
+
+  // za: fold or unfold the row the selection sits in — a burst, or an
+  // instrument group in the grouped list.
+  function toggleFold() {
+    const selected = state.selected;
+    if (!selected) return;
+    const flip = (set, id) => (set.has(id) ? set.delete(id) : set.add(id));
+    const burst = selected.burst
+      ? selected
+      : state.rows.find((row) => row.burst && row.children.includes(selected));
+    if (burst) flip(state.expanded, burst.id);
+    else if (state.grouping === "instrument") {
+      const name = selected.kind === "instrument" ? selected.label : selected.instrument;
+      toggleGroup(`g:${name || ""}`);
+      return;
     } else return;
-    event.preventDefault();
+    layoutRows();
+  }
+
+  function zoomToEvent(event) {
+    const pad = Math.max(event.duration * 0.6, 4);
+    setView(event.t0 - pad, event.duration + pad * 2);
+  }
+
+  function paintDetail() {
+    const event = state.selected;
+    detail.hidden = !event;
+    detail.classList.toggle("compact", detail.parentElement.clientHeight < 470);
+    if (!event) return;
+    detail.replaceChildren(
+      ...eventDetailNodes(event, {
+        looping: state.loop,
+        onDeselect: () => selectEvent(null),
+        onZoom: () => zoomToEvent(event),
+        onLoop: toggleLoop,
+        queryCommand: `hudini query "${leaf}.hudini.jsonl.gz" --at ${event.t0.toFixed(1)}`,
+      })
+    );
+  }
+
+  function toggleLoop() {
+    if (!state.selected) return;
+    state.loop = !state.loop;
+    if (state.loop) {
+      seek(state.selected.t0);
+      if (state.ready && video.paused) video.play();
+    }
+    paintDetail();
+  }
+
+  // -- rail: the state at the playhead ------------------------------------
+  const railView = createRail(rail);
+
+  function paintReadout() {
+    railView.readout(stateAt(state.model, state.time), state.row?.pedal_labels || {});
   }
 
   // -- view state ----------------------------------------------------------
@@ -500,400 +1071,184 @@ function renderTimelineView(root, data, name, navigateBack) {
     state.view = { t0, span };
     zoomLabel.textContent = `${(state.duration / span).toFixed(1)}×`;
     draw();
+    saveUrl();
   }
 
   function toX(t, width) {
     return ((t - state.view.t0) / state.view.span) * width;
   }
 
+  // The address bar carries the moment, the window and the filter, so
+  // a reload or a pasted link lands on the same view.
+  function saveUrl() {
+    // Once the page is left, the address belongs to the next page: a
+    // video that pauses as it is removed must not write to it.
+    if (!state.row || state.left) return;
+    window.clearTimeout(state.urlTimer);
+    state.urlTimer = window.setTimeout(() => {
+      const zoomed = state.view.span < state.duration - 1e-6;
+      replaceHashParams({
+        t: state.time > 0.05 ? state.time.toFixed(1) : null,
+        v: zoomed ? `${state.view.t0.toFixed(1)},${state.view.span.toFixed(1)}` : null,
+        q: formatQuery(state.tokens),
+      });
+    }, 250);
+  }
+
   // -- layout + drawing ----------------------------------------------------
   function layoutAndDraw() {
-    state.layout = laneLayout(state.intervals, state.layers, typeOf);
-    paintRail();
+    state.layout = laneLayout(state.model, state.layers, lanesScroll.clientHeight);
+    railView.layout(state.layout.rows);
+    paintReadout();
     sizeCanvases();
     draw();
   }
 
-  function paintRail() {
-    rail.replaceChildren();
-    for (const row of state.layout.rows) {
-      const node = el(`div.rail-row${row.sep ? ".sep" : ""}`, {
-        style: `height:${row.height}px`,
-      });
-      if (row.kind === "banner") node.append(el("small", { text: "Banner" }));
-      else node.append(el("span.armglyph", { text: String(row.arm) }));
-      rail.append(node);
-    }
-  }
-
   function sizeCanvases() {
-    const ratio = window.devicePixelRatio || 1;
-    const width = plotWrap.clientWidth || 800;
-    plotCanvas.width = Math.round(width * ratio);
-    plotCanvas.height = Math.round(state.layout.height * ratio);
-    plotCanvas.style.height = `${state.layout.height}px`;
-    const overviewWidth = overviewCanvas.parentElement.clientWidth || 800;
-    overviewCanvas.width = Math.round(overviewWidth * ratio);
-    overviewCanvas.height = Math.round(30 * ratio);
+    fitCanvas(plotCanvas, plotWrap.getBoundingClientRect().width || 800, state.layout.height);
+    fitCanvas(overviewCanvas, overviewCanvas.parentElement.getBoundingClientRect().width || 800, 34);
   }
 
   function draw() {
-    drawPlot();
-    drawOverview();
+    if (!state.layout) return;
+    const scene = {
+      layout: state.layout,
+      model: state.model,
+      view: state.view,
+      layers: state.layers,
+      matches: state.matches,
+      visible: state.visible,
+      selected: state.selected,
+      duration: state.duration,
+    };
+    state.marks = drawTimelinePlot(plotCanvas, scene);
+    const inView = drawTimelineOverview(overviewCanvas, scene);
+    miniWindow.style.left = `${inView.left}px`;
+    miniWindow.style.width = `${inView.width}px`;
     drawTicks();
     positionPlayhead();
   }
 
-  function drawPlot() {
-    const context = plotCanvas.getContext("2d");
-    const ratio = window.devicePixelRatio || 1;
-    const width = plotCanvas.width / ratio;
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.fillStyle = SURFACE.surface;
-    context.fillRect(0, 0, width, state.layout.height);
-    state.marks = [];
-
-    const offscreenActive = stripePattern(context, MARK.warning, "#451a03");
-    const offscreenInactive = stripePattern(context, "#52525b", SURFACE.raised);
-
-    const drawRun = (run, rect, style, lines, minWidth = MIN_MARK_PX) => {
-      const left = Math.max(0, toX(run.t0 ?? run.start_s, width));
-      const right = Math.min(width, toX(run.t1 ?? run.end_s, width));
-      if (right < 0 || left > width) return;
-      const alpha = context.globalAlpha;
-      if (!markMatches(run)) context.globalAlpha = Math.min(alpha, FILTERED_ALPHA);
-      context.fillStyle = style;
-      context.fillRect(left, rect.top, Math.max(right - left, minWidth), rect.height);
-      context.globalAlpha = alpha;
-      if (lines) {
-        state.marks.push({
-          t0: run.t0 ?? run.start_s,
-          t1: run.t1 ?? run.end_s,
-          top: rect.top,
-          height: rect.height,
-          lines,
-        });
-      }
-    };
-
-    for (const row of state.layout.rows) {
-      if (row.kind === "banner") {
-        const rect = { top: row.top + 4, height: 10 };
-        for (const block of mergeRuns(byLane(state.intervals, "banner"))) {
-          drawRun(block, rect, MARK.popup, [
-            block.members.map((run) => run.value || "Banner").join(" · "),
-            formatSpan(block.start_s, block.end_s),
-          ]);
-        }
-        continue;
-      }
-      const armRuns = forArm(state.intervals, row.arm);
-      const popupRect = stripRect(row, "popup");
-      if (popupRect) {
-        for (const block of mergeRuns(byLane(armRuns, "popup"))) {
-          const texts = [...new Set(block.members.map((run) => run.value || "Popup"))];
-          drawRun(block, popupRect, MARK.popup, [texts.join(" · "), formatSpan(block.start_s, block.end_s)]);
-          if (block.members.length > 1) {
-            const x = (toX(block.start_s, width) + toX(block.end_s, width)) / 2;
-            if (!markMatches(block)) context.globalAlpha = FILTERED_ALPHA;
-            context.fillStyle = INK.muted;
-            context.font = "9px ui-monospace, monospace";
-            context.textAlign = "center";
-            context.fillText(String(block.members.length), x, popupRect.top + 8);
-            context.globalAlpha = 1;
-          }
-        }
-      }
-      const bandRect = stripRect(row, "band");
-      if (bandRect) {
-        for (const segment of row.segments) {
-          context.globalAlpha = segment.alpha;
-          drawRun(segment, bandRect, segment.color, [
-            segment.name,
-            formatSpan(segment.t0, segment.t1),
-          ], 1);
-          context.globalAlpha = 1;
-        }
-        // A 1px ground seam where the instrument changes, so each run
-        // reads as its own object.
-        context.fillStyle = SURFACE.surface;
-        let previous = null;
-        for (const segment of row.segments) {
-          if (previous && previous.name !== segment.name && previous.t1 === segment.t0) {
-            context.fillRect(Math.round(toX(segment.t0, width)), bandRect.top, 1, bandRect.height);
-          }
-          previous = segment;
-        }
-      }
-      const offRect = stripRect(row, "offscreen");
-      if (offRect) {
-        for (const run of byLane(armRuns, "offscreen")) {
-          const inactive = run.value === "inactive";
-          const what = `Off-screen${run.value ? `, bar ${run.value}` : ""}`;
-          drawRun(run, offRect, inactive ? offscreenInactive : offscreenActive, [
-            what,
-            formatSpan(run.start_s, run.end_s),
-          ]);
-        }
-      }
-      const assocRect = stripRect(row, "association");
-      if (assocRect) {
-        for (const run of byLane(armRuns, "tool_association")) {
-          drawRun(run, assocRect, INK.secondary, [
-            "Tool Association",
-            formatSpan(run.start_s, run.end_s),
-          ]);
-        }
-      }
-      const warnRect = stripRect(row, "warning");
-      if (warnRect) {
-        for (const run of byLane(armRuns, "status").filter((entry) => entry.value === "warning")) {
-          drawRun(run, warnRect, MARK.warning, ["Warning", formatSpan(run.start_s, run.end_s)]);
-        }
-      }
-      const pedalRect = stripRect(row, "pedals");
-      if (pedalRect) {
-        for (const color of ["yellow", "blue"]) {
-          for (const run of byLane(armRuns, `pedal_${color}`)) {
-            const action = run.value ? run.value.toUpperCase() : `${titleCase(color)} press`;
-            const held = (run.end_s - run.start_s).toFixed(1);
-            drawRun(run, pedalRect, color === "yellow" ? MARK.pedalYellow : MARK.pedalBlue, [
-              action,
-              `${formatClock(run.start_s)} · ${held} s`,
-            ]);
-          }
-        }
-      }
-      const laserRect = stripRect(row, "laser");
-      if (laserRect) {
-        for (const run of byLane(armRuns, "laser")) {
-          drawRun(run, laserRect, MARK.laser, ["Laser On", formatSpan(run.start_s, run.end_s)]);
-        }
-      }
-    }
-
-    // The void: no-UI spans interrupt every lane. Opaque — runs end at
-    // its edges — with the group hairlines drawn back across it.
-    for (const run of byLane(state.intervals, "no_ui")) {
-      const left = Math.max(0, toX(run.start_s, width));
-      const right = Math.min(width, toX(run.end_s, width));
-      if (right < 0 || left > width) continue;
-      const voidWidth = Math.max(right - left, 1);
-      context.fillStyle = SURFACE.page;
-      context.fillRect(left, 0, voidWidth, state.layout.height);
-      // A matched void cannot brighten the way a mark does — it is
-      // absence — so the accent moves to its border instead.
-      context.strokeStyle = state.matches?.has(run) ? MARK.accent : MARK.hairline;
-      context.strokeRect(left + 0.5, -1, voidWidth - 1, state.layout.height + 2);
-      state.marks.push({
-        t0: run.start_s,
-        t1: run.end_s,
-        top: 0,
-        height: state.layout.height,
-        lines: ["No UI", formatSpan(run.start_s, run.end_s)],
-      });
-    }
-    context.strokeStyle = MARK.hairline;
-    for (const row of state.layout.rows) {
-      if (!row.sep) continue;
-      const bottom = row.top + row.height - 0.5;
-      context.beginPath();
-      context.moveTo(0, bottom);
-      context.lineTo(width, bottom);
-      context.stroke();
-    }
-  }
-
-  function drawOverview() {
-    const context = overviewCanvas.getContext("2d");
-    const ratio = window.devicePixelRatio || 1;
-    const width = overviewCanvas.width / ratio;
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.fillStyle = SURFACE.surface;
-    context.fillRect(0, 0, width, 30);
-    const scale = (t) => (t / state.duration) * width;
-    state.layout.arms.slice(0, 4).forEach((arm, position) => {
-      const top = 4 + position * 6;
-      const row = state.layout.rows.find((entry) => entry.arm === arm);
-      for (const segment of row.segments) {
-        context.globalAlpha = 0.8 * segment.alpha;
-        context.fillStyle = segment.color;
-        context.fillRect(scale(segment.t0), top, Math.max(scale(segment.t1) - scale(segment.t0), 1), 5);
-      }
-    });
-    context.globalAlpha = 1;
-    context.fillStyle = SURFACE.page;
-    for (const run of byLane(state.intervals, "no_ui")) {
-      context.fillRect(scale(run.start_s), 0, Math.max(scale(run.end_s) - scale(run.start_s), 1), 30);
-    }
-    if (state.matches) {
-      context.fillStyle = MARK.accent;
-      for (const run of state.matches) {
-        context.fillRect(scale(run.start_s), 25, 2, 5);
-      }
-    }
-    const left = scale(state.view.t0);
-    miniWindow.style.left = `${left}px`;
-    miniWindow.style.width = `${Math.max(scale(state.view.t0 + state.view.span) - left, 6)}px`;
-  }
-
   function drawTicks() {
-    ticks.replaceChildren();
-    if (!state.row) return;
-    const step = chooseTickInterval(state.view.span);
-    const first = Math.ceil(state.view.t0 / step) * step;
-    const width = ticks.clientWidth || 800;
-    for (let t = first; t <= state.view.t0 + state.view.span; t += step) {
-      const x = (toX(t, width) / width) * 100;
-      ticks.append(el("span", { style: `left:${x}%`, text: formatClock(t) }));
+    const nodes = [];
+    if (state.row) {
+      const step = chooseTickInterval(state.view.span);
+      const first = Math.ceil(state.view.t0 / step) * step;
+      const width = ticks.clientWidth || 800;
+      for (let t = first; t <= state.view.t0 + state.view.span; t += step) {
+        const x = (toX(t, width) / width) * 100;
+        nodes.push(el("span", { style: `left:${x}%`, text: formatClock(t, step < 1) }));
+      }
     }
+    state.rulerHead = el("div.head");
+    ticks.replaceChildren(...nodes, state.rulerHead);
   }
 
   function positionPlayhead() {
     const width = plotWrap.clientWidth || 800;
-    const x = toX(video.currentTime || 0, width);
-    playhead.style.display = x < 0 || x > width ? "none" : "block";
+    const x = toX(state.time, width);
+    const shown = x >= 0 && x <= width;
+    playhead.style.display = shown ? "block" : "none";
     playhead.style.left = `${x}px`;
-    timecode.replaceChildren(
-      `${formatClock(video.currentTime || 0, true)} `,
-      el("small", { text: `/ ${formatClock(state.duration)}` })
-    );
-  }
-
-  // -- chrome below the plot ----------------------------------------------
-  // Two legend sections: the mark grammar, identical on every page, and
-  // the instrument colors this case happens to use.
-  function paintLegend() {
-    legend.replaceChildren();
-    const group = (label) => {
-      const items = el("span.lg-items");
-      const node = el("span.lg", {}, el("span.lg-label", { text: label }), items);
-      legend.append(node);
-      return {
-        node,
-        item: (swatchStyle, text) =>
-          items.append(el("span.item", {}, el("span.sw", { style: swatchStyle }), text)),
-      };
-    };
-    const marks = group("Marks");
-    marks.item(`background:${MARK.pedalYellow}`, "Yellow Press");
-    marks.item(`background:${MARK.pedalBlue}`, "Blue Press");
-    marks.item(`background:${MARK.laser}`, "Laser On");
-    marks.item(`background:${MARK.warning}`, "Warning");
-    marks.item(
-      `width:14px;background:repeating-linear-gradient(135deg, ${MARK.warning} 0 3px, #451a03 3px 6px)`,
-      "Off-screen (Bar Active)"
-    );
-    marks.item(
-      "width:14px;background:repeating-linear-gradient(135deg, #52525b 0 3px, #27272a 3px 6px)",
-      "Off-screen (Bar Inactive)"
-    );
-    marks.item(`background:${INK.secondary}`, "Tool Association");
-    marks.item(`width:12px;background:${MARK.popup}`, "Popup / Banner");
-    const instruments = group("Instruments");
-    const seen = new Set();
-    for (const type of typeMap.values()) {
-      if (seen.has(type)) continue;
-      seen.add(type);
-      instruments.item(`background:${classColor(type)}`, titleCase(type));
+    if (state.rulerHead) {
+      state.rulerHead.style.display = shown ? "block" : "none";
+      state.rulerHead.style.left = `${x}px`;
     }
-    if (state.layout.rows.some((row) => row.kind === "arm" && row.segments.some((s) => s.name === "Endoscope"))) {
-      instruments.item(`background:${MARK.endoscope}`, "Endoscope");
-      seen.add("endoscope");
-    }
-    if (!seen.size) instruments.node.remove();
+    const overviewWidth = overviewCanvas.clientWidth || 800;
+    miniHead.style.left = `${(state.time / state.duration) * overviewWidth}px`;
+    timeNow.textContent = formatClock(state.time, true);
+    timeTotal.textContent = formatClock(state.duration);
   }
 
-  function paintHeaderStats() {
-    const summary = state.row?.summary;
-    hstats.replaceChildren();
-    if (!summary) return;
-    const stat = (color, label, value) =>
-      hstats.append(
-        el(
-          "span.item",
-          {},
-          el("span.dot", { style: `background:${color}` }),
-          label,
-          el("span.v", { text: String(value) })
-        )
-      );
-    stat(MARK.pedalYellow, "", summary.presses.yellow.count);
-    stat(MARK.pedalBlue, "", summary.presses.blue.count);
-    stat(MARK.laser, "Laser", summary.laser.count);
-  }
-
-  function paintColophon() {
-    const row = state.row || {};
+  // The run facts ride on the title: when and with what the log was
+  // parsed.
+  function paintStats() {
+    const row = state.row;
+    if (!row || !row.parsed_at) return;
     const fps = row.achieved_fps === null || row.achieved_fps === undefined ? "—" : row.achieved_fps;
-    colophon.textContent =
-      `Parsed ${formatDateTime(row.parsed_at)} · hudini ${row.version || "—"}` +
-      ` · Log v${row.log_version ?? "—"} · ${fps} fps achieved`;
+    title.title =
+      `${name}\nParsed ${formatDateTime(row.parsed_at)} with hudini ${row.version || "—"}, ` +
+      `log v${row.log_version ?? "—"}, ${fps} fps achieved`;
   }
 
   // -- interaction ---------------------------------------------------------
-  function visibleEvent(entry) {
-    if (entry.lane === "status") {
-      return state.layers.instruments || (state.layers.warning && entry.value === "warning");
-    }
-    const layer = LANE_LAYER[entry.lane];
-    return layer === undefined || state.layers[layer];
+  function timeAtX(clientX, node) {
+    const bounds = node.getBoundingClientRect();
+    return state.view.t0 + ((clientX - bounds.left) / bounds.width) * state.view.span;
   }
 
-  function eventBoundaries() {
-    const times = new Set();
-    for (const entry of state.intervals) {
-      if (!visibleEvent(entry)) continue;
-      if (state.matches && !state.matches.has(entry)) continue;
-      times.add(entry.start_s);
-      times.add(entry.end_s);
-    }
-    return [...times].sort((a, b) => a - b);
+  function markAt(event) {
+    const bounds = plotCanvas.getBoundingClientRect();
+    const t = timeAtX(event.clientX, plotCanvas);
+    const y = event.clientY - bounds.top;
+    const slack = (2 * state.view.span) / bounds.width;
+    return state.marks.findLast(
+      (entry) => entry.t0 - slack <= t && t < entry.t1 + slack && entry.top <= y && y <= entry.top + entry.height
+    );
   }
 
-  function seek(t) {
-    video.currentTime = Math.max(0, Math.min(state.duration, t));
-    positionPlayhead();
+  const LANE_NAMES = {
+    label: "Instruments",
+    band: "Instruments",
+    popup: "Popups",
+    indicators: "Off-screen, warning, tool association",
+    pedals: "Pedal presses",
+    laser: "Laser",
+  };
+
+  function laneAt(y) {
+    const row = state.layout.rows.find((entry) => entry.top <= y && y < entry.top + entry.height);
+    if (!row) return null;
+    if (row.kind === "banner") return "Banner";
+    const strip = row.strips.find(
+      (entry) => row.top + entry.top - 2 <= y && y <= row.top + entry.top + entry.height + 2
+    );
+    return strip ? `${LANE_NAMES[strip.kind]}, arm ${row.arm}` : null;
   }
 
   function onPlotMove(event) {
     if (state.dragging) return;
     const bounds = plotCanvas.getBoundingClientRect();
-    const t = state.view.t0 + ((event.clientX - bounds.left) / bounds.width) * state.view.span;
-    const y = event.clientY - bounds.top;
     hoverLine.hidden = !state.row;
     hoverLine.style.left = `${event.clientX - bounds.left}px`;
-    hoverLine.firstChild.textContent = formatClock(t, state.view.span < 60);
-    const hit = state.marks.findLast(
-      (mark) => mark.t0 <= t && t < mark.t1 && mark.top <= y && y <= mark.top + mark.height
-    );
+    const hit = markAt(event);
     if (!hit) {
-      tooltip.style.display = "none";
+      // Over an empty stretch the tooltip names the lane, so the thin
+      // strips explain themselves.
+      const lane = laneAt(event.clientY - bounds.top);
+      tooltip.style.display = lane ? "block" : "none";
+      if (lane) {
+        tooltip.replaceChildren(el("div", { text: lane }));
+        tooltip.style.left = `${Math.min(event.clientX + 14, window.innerWidth - 300)}px`;
+        tooltip.style.top = `${Math.min(event.clientY + 16, window.innerHeight - 80)}px`;
+      }
       return;
     }
-    tooltip.replaceChildren(el("b", { text: hit.lines[0] }), el("span.when", { text: hit.lines[1] }));
+    const where = hit.event.arm === null ? "" : `, arm ${hit.event.arm}`;
+    tooltip.replaceChildren(
+      el("b", { text: hit.event.label }),
+      el("div", { text: `${KIND_LABEL[hit.event.kind]}${where}` }),
+      el("span.when", {
+        text: `${formatSpan(hit.event.t0, hit.event.t1)}  (${formatDuration(hit.event.duration)})`,
+      })
+    );
     tooltip.style.display = "block";
-    tooltip.style.left = `${Math.min(event.clientX + 14, window.innerWidth - 240)}px`;
-    tooltip.style.top = `${event.clientY + 14}px`;
+    tooltip.style.left = `${Math.min(event.clientX + 14, window.innerWidth - 300)}px`;
+    tooltip.style.top = `${Math.min(event.clientY + 16, window.innerHeight - 80)}px`;
   }
 
+  // The wheel zooms at the cursor. A sideways or shifted scroll pans.
   function onWheel(event) {
     event.preventDefault();
-    if (event.ctrlKey || event.altKey) {
-      const bounds = plotCanvas.getBoundingClientRect();
-      const anchor = state.view.t0 + ((event.clientX - bounds.left) / bounds.width) * state.view.span;
-      const factor = event.deltaY > 0 ? 2 : 0.5;
-      const span = state.view.span * factor;
-      setView(anchor - (anchor - state.view.t0) * factor, span);
-    } else {
-      const delta = (event.deltaY || event.deltaX) * (state.view.span / 800);
+    const sideways = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+    if (sideways || event.shiftKey) {
+      const delta = (sideways ? event.deltaX : event.deltaY) * (state.view.span / 800);
       setView(state.view.t0 + delta, state.view.span);
+      return;
     }
-  }
-
-  function onRulerClick(event) {
-    const bounds = ticks.getBoundingClientRect();
-    seek(state.view.t0 + ((event.clientX - bounds.left) / bounds.width) * state.view.span);
+    const anchor = timeAtX(event.clientX, plotCanvas);
+    const factor = Math.exp(Math.max(-1, Math.min(1, event.deltaY / 240)));
+    setView(anchor - (anchor - state.view.t0) * factor, state.view.span * factor);
   }
 
   function onPlotClick(event) {
@@ -901,11 +1256,13 @@ function renderTimelineView(root, data, name, navigateBack) {
       state.suppressClick = false;
       return;
     }
-    onRulerClick(event);
+    const hit = markAt(event);
+    seek(timeAtX(event.clientX, plotCanvas), { reveal: false });
+    if (hit) selectEvent(hit.event);
   }
 
-  // Drag horizontally on the lanes to zoom into the selected span; a
-  // movement under the threshold stays a click and seeks.
+  // Drag horizontally on the lanes to zoom into the dragged span. A
+  // movement under the threshold stays a click.
   function onPlotDown(event) {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -934,32 +1291,54 @@ function renderTimelineView(root, data, name, navigateBack) {
       state.suppressClick = true;
       window.setTimeout(() => (state.suppressClick = false), 0);
       const [left, right] = edges(release.clientX);
-      const t0 = state.view.t0 + (left / bounds.width) * state.view.span;
-      const t1 = state.view.t0 + (right / bounds.width) * state.view.span;
-      setView(t0, t1 - t0);
+      const from = state.view.t0 + (left / bounds.width) * state.view.span;
+      const to = state.view.t0 + (right / bounds.width) * state.view.span;
+      setView(from, to - from);
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", stop);
   }
 
-  function onOverviewClick(event) {
-    const bounds = overviewCanvas.getBoundingClientRect();
-    const t = ((event.clientX - bounds.left) / bounds.width) * state.duration;
-    setView(t - state.view.span / 2, state.view.span);
+  // Press and drag on the ruler scrubs the playhead.
+  function onRulerDown(event) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const scrub = (moved) => seek(timeAtX(moved.clientX, ticks), { reveal: false });
+    const stop = () => {
+      window.removeEventListener("mousemove", scrub);
+      window.removeEventListener("mouseup", stop);
+    };
+    scrub(event);
+    window.addEventListener("mousemove", scrub);
+    window.addEventListener("mouseup", stop);
   }
 
-  function onWindowDrag(event) {
+  // The overview is the whole video. A click anywhere on it jumps the
+  // video there. Dragging the window moves the view and leaves the
+  // video where it is.
+  function onOverviewDown(event) {
+    if (event.button !== 0) return;
     event.preventDefault();
     const bounds = overviewCanvas.getBoundingClientRect();
+    const onWindow = event.target === miniWindow;
     const startT = state.view.t0;
     const startX = event.clientX;
+    let dragged = false;
+    const timeAt = (x) => ((x - bounds.left) / bounds.width) * state.duration;
     const move = (moved) => {
-      const delta = ((moved.clientX - startX) / bounds.width) * state.duration;
-      setView(startT + delta, state.view.span);
+      if (Math.abs(moved.clientX - startX) > 3) dragged = true;
+      if (!dragged) return;
+      if (onWindow) {
+        setView(startT + ((moved.clientX - startX) / bounds.width) * state.duration, state.view.span);
+      } else setView(timeAt(moved.clientX) - state.view.span / 2, state.view.span);
     };
-    const stop = () => {
+    const stop = (released) => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", stop);
+      if (dragged) return;
+      const t = Math.min(Math.max(timeAt(released.clientX), 0), state.duration);
+      if (!onWindow) setView(t - state.view.span / 2, state.view.span);
+      seek(t);
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", stop);
@@ -967,119 +1346,225 @@ function renderTimelineView(root, data, name, navigateBack) {
 
   function onKey(event) {
     if (event.target instanceof HTMLInputElement) return;
+    // While the key help is open the keys belong to it: "?" closes it
+    // again, and the dialog closes itself on Esc.
+    if (keyhelp.open) {
+      if (event.key === "?") {
+        keyhelp.close();
+        event.preventDefault();
+      }
+      return;
+    }
     if (event.ctrlKey || event.altKey || event.metaKey) return;
     const pendingG = state.pendingG;
     const pendingZ = state.pendingZ;
     state.pendingG = false;
     state.pendingZ = false;
-    const playheadT = video.currentTime || 0;
+    const t = state.time;
+    const { span } = state.view;
     if (pendingZ) {
-      if (event.key === "i") setView(playheadT - state.view.span / 4, state.view.span / 2);
-      else if (event.key === "o") setView(playheadT - state.view.span, state.view.span * 2);
-      else if (event.key === "z") setView(playheadT - state.view.span / 2, state.view.span);
+      if (event.key === "i") setView(t - span / 4, span / 2);
+      else if (event.key === "o") setView(t - span, span * 2);
+      else if (event.key === "z") setView(t - span / 2, span);
       else if (event.key === "f") setView(0, state.duration);
+      else if (event.key === "s" && state.selected) zoomToEvent(state.selected);
+      else if (event.key === "a") toggleFold();
       else return;
-    } else if (event.key === " ") {
-      if (video.paused) video.play();
-      else video.pause();
-    } else if (event.key === "h" || event.key === ",") seek(playheadT - 1 / state.fps);
-    else if (event.key === "l" || event.key === ".") seek(playheadT + 1 / state.fps);
-    else if (event.key === "j" || event.key === "ArrowLeft") seek(playheadT - 5);
-    else if (event.key === "k" || event.key === "ArrowRight") seek(playheadT + 5);
-    else if (event.key === "w") {
-      const next = eventBoundaries().find((t) => t > playheadT + 1e-6);
-      if (next !== undefined) seek(next);
-    } else if (event.key === "b") {
-      const previous = eventBoundaries().filter((t) => t < playheadT - 1e-6).pop();
-      if (previous !== undefined) seek(previous);
-    } else if (event.key === "g" && !pendingG) state.pendingG = true;
+    } else if (event.key === " ") togglePlay();
+    else if (event.key === "h" || event.key === ",") seek(t - 1 / state.fps);
+    else if (event.key === "l" || event.key === ".") seek(t + 1 / state.fps);
+    else if (event.key === "H" || event.key === "ArrowLeft") seek(t - 5);
+    else if (event.key === "L" || event.key === "ArrowRight") seek(t + 5);
+    else if (["j", "w", "n", "ArrowDown"].includes(event.key)) stepEvent(1);
+    else if (["k", "b", "N", "ArrowUp"].includes(event.key)) stepEvent(-1);
+    else if (event.key === "g" && !pendingG) state.pendingG = true;
     else if ((event.key === "g" && pendingG) || event.key === "0" || event.key === "Home") seek(0);
     else if (event.key === "G" || event.key === "$" || event.key === "End") seek(state.duration);
-    else if (event.key === "+" || event.key === "=") {
-      setView(playheadT - state.view.span / 4, state.view.span / 2);
-    } else if (event.key === "-") setView(playheadT - state.view.span, state.view.span * 2);
+    // 1 to 9 jump to that many tenths of the video, as in a player.
+    else if (/^[1-9]$/.test(event.key)) seek((state.duration * Number(event.key)) / 10);
+    else if (event.key === "f") toggleFullscreen();
+    else if (event.key === "e") toggleEventsOnly();
+    else if (event.key === "+" || event.key === "=") setView(t - span / 4, span / 2);
+    else if (event.key === "-") setView(t - span, span * 2);
     else if (event.key === "z") state.pendingZ = true;
-    else if (event.key === "i") toggleIndicators();
-    else if (event.key === "/") {
-      clearFilter();
-      searchInput.focus();
-    } else if (event.key === "?") keyhelp.classList.toggle("open");
+    else if (event.key === ">") setRate(state.rate + 1);
+    else if (event.key === "<") setRate(state.rate - 1);
+    else if (event.key === "o") toggleLoop();
+    else if (event.key === "y") {
+      copyText(formatClock(t, true)).then((copied) => toast(copied ? "Time copied" : "Copy failed"));
+    } else if (event.key === "/") filter.input.focus();
+    else if (event.key === "?") keyhelp.toggleOpen();
     else if (event.key === "Escape") {
-      if (keyhelp.classList.contains("open")) keyhelp.classList.remove("open");
-      else if (lanePanel.classList.contains("open")) lanePanel.classList.remove("open");
-      else if (state.filter) clearFilter();
+      if (lanePanel.classList.contains("open")) lanePanel.classList.remove("open");
+      else if (state.selected) selectEvent(null);
+      else if (state.tokens.length) setTokens([]);
       else if (navigateBack) navigateBack();
     } else return;
     event.preventDefault();
   }
 
-  // -- wiring --------------------------------------------------------------
-  async function start() {
-    paintLanePanel();
-    layoutAndDraw();
-    videoHint.hidden = false;
-    videoHint.textContent = "Deriving the intervals from the log — a long case takes a few seconds…";
-    const [listing, intervals] = await Promise.all([data.listVideos(""), data.intervals(name)]);
-    videoHint.hidden = true;
-    state.row = listing.videos.find((row) => row.name === name) || null;
-    state.intervals = intervals;
-    const lastEnd = intervals.reduce((end, entry) => Math.max(end, entry.end_s), 0);
-    state.duration = state.row?.duration_s || lastEnd || 1;
-    state.fps = state.row?.achieved_fps || 1;
-    for (const use of state.row?.summary?.instruments || []) typeMap.set(use.name, use.type);
-    buildSearchIndex();
-    video.src = data.videoUrl(name);
-    state.view = { t0: 0, span: state.duration };
-    paintLanePanel();
-    layoutAndDraw();
-    paintLegend();
-    paintHeaderStats();
-    paintColophon();
-    zoomLabel.textContent = "1.0×";
+  function onDocumentDown(event) {
+    if (!lanePanel.contains(event.target) && !lanesButton.contains(event.target)) {
+      lanePanel.classList.remove("open");
+    }
   }
 
-  video.addEventListener("click", () => (video.paused ? video.play() : video.pause()));
-  video.addEventListener("timeupdate", positionPlayhead);
+  // -- wiring --------------------------------------------------------------
+  async function start() {
+    filter.paint();
+    paintPlayButton();
+    setRate(0);
+    paintGrouping();
+    showSide(state.side);
+    paintLanePanel();
+    refreshEvents();
+    layoutAndDraw();
+    stageNote.hidden = false;
+    stageNote.replaceChildren(el("b", { text: "Loading the log…" }), "A long case takes a few seconds.");
+    // Not "video": that name is the player element in this scope.
+    const [row, read] = await Promise.all([data.video(name), data.intervals(name)]);
+    const intervals = read || [];
+    state.unreadable = read === null;
+    stageNote.hidden = !state.unreadable;
+    if (state.unreadable) {
+      stageNote.replaceChildren(
+        el("b", { text: "This log cannot be read right now" }),
+        "The archive folder may be out of reach, or the log changed or was removed. Go back to the archive and refresh it."
+      );
+    }
+    state.row = row || { name };
+    const lastEnd = intervals.reduce((end, entry) => Math.max(end, entry.end_s), 0);
+    state.duration = state.row.duration_s || lastEnd || 1;
+    state.fps = state.row.achieved_fps || 1;
+    for (const use of state.row.summary?.instruments || []) typeMap.set(use.name, use.type);
+    state.model = buildModel(intervals, typeOf);
+    video.src = data.videoUrl(name);
+
+    // Restore the linked view: the window, the moment, and the filter.
+    state.view = { t0: 0, span: state.duration };
+    const [viewStart, viewSpan] = (params.get("v") || "").split(",").map(Number);
+    state.time = Math.max(0, Math.min(state.duration, Number(params.get("t")) || 0));
+    const reveal = {};
+    for (const event of state.model.events) {
+      const layer = KIND_LAYER[event.kind];
+      if (state.tokens.length && layer && !state.layers[layer] && eventMatches(event, state.tokens)) {
+        reveal[layer] = true;
+      }
+    }
+    Object.assign(state.layers, reveal);
+    paintLanePanel();
+    paintStats();
+    refreshEvents();
+    layoutAndDraw();
+    if (viewSpan > 0) setView(viewStart, viewSpan);
+    else setView(0, state.duration);
+    revealTime(state.time);
+    onTime();
+    // A link that carries a filter but no moment asks to see what the
+    // filter finds: open on its first match.
+    if (state.tokens.length && !params.has("t") && state.visible.length) {
+      const first = state.visible[0];
+      const row = state.rows.find((entry) => entry.burst && entry.children.includes(first));
+      selectEvent(row || first, { seek: true });
+    }
+  }
+
+  video.addEventListener("click", togglePlay);
+  video.addEventListener("dblclick", toggleFullscreen);
+  document.addEventListener("fullscreenchange", onFullscreenChange);
+  video.addEventListener("loadedmetadata", () => {
+    state.ready = true;
+    if (state.time > 0) video.currentTime = state.time;
+    video.playbackRate = RATES[state.rate];
+  });
+  video.addEventListener("play", () => {
+    paintPlayButton();
+    if (!state.frame) state.frame = window.requestAnimationFrame(tick);
+  });
+  video.addEventListener("pause", () => {
+    paintPlayButton();
+    saveUrl();
+  });
+  video.addEventListener("timeupdate", () => {
+    if (!state.ready || video.seeking) return;
+    state.time = video.currentTime;
+    onTime();
+  });
   video.addEventListener("error", () => {
-    videoWrap.hidden = true;
-    videoHint.hidden = false;
-    videoHint.textContent =
-      "No video file next to this log — the lanes still work; put the video in the archive directory to scrub it.";
+    state.ready = false;
+    video.hidden = true;
+    // A log that cannot be read says so already, and says more.
+    if (state.unreadable) return;
+    stageNote.hidden = false;
+    stageNote.replaceChildren(
+      el("b", { text: "No video file next to this log" }),
+      "The timeline and the event list still work. Put the video beside the log to scrub it."
+    );
   });
-  searchInput.addEventListener("input", () => {
-    state.suggestIndex = -1;
-    paintSuggest();
+  groupingSeg.addEventListener("click", toggleGrouping);
+  let listFrame = 0;
+  eventList.addEventListener("scroll", () => {
+    if (listFrame) return;
+    listFrame = window.requestAnimationFrame(() => {
+      listFrame = 0;
+      paintEventRows();
+    });
   });
-  searchInput.addEventListener("focus", () => {
-    state.suggestIndex = -1;
-    paintSuggest();
-  });
-  searchInput.addEventListener("blur", () => searchSuggest.classList.remove("open"));
-  searchInput.addEventListener("keydown", onSearchKey);
-  searchSuggest.addEventListener("mousedown", (event) => event.preventDefault());
+  eventList.addEventListener("mouseenter", () => (state.listHover = true));
+  eventList.addEventListener("mouseleave", () => (state.listHover = false));
   plotCanvas.addEventListener("mousemove", onPlotMove);
   plotCanvas.addEventListener("mouseleave", () => {
     tooltip.style.display = "none";
     hoverLine.hidden = true;
   });
   plotCanvas.addEventListener("click", onPlotClick);
-  plotCanvas.addEventListener("dblclick", () => setView(0, state.duration));
+  plotCanvas.addEventListener("dblclick", (event) => {
+    const hit = markAt(event);
+    if (hit) zoomToEvent(hit.event);
+    else setView(0, state.duration);
+  });
   plotWrap.addEventListener("mousedown", onPlotDown);
   plotWrap.addEventListener("wheel", onWheel, { passive: false });
-  ticks.addEventListener("click", onRulerClick);
-  overviewCanvas.addEventListener("click", onOverviewClick);
-  miniWindow.addEventListener("mousedown", onWindowDrag);
+  ticks.addEventListener("mousedown", onRulerDown);
+  ticks.addEventListener("wheel", onWheel, { passive: false });
+  overviewCanvas.addEventListener("mousedown", onOverviewDown);
+  miniWindow.addEventListener("mousedown", onOverviewDown);
   document.addEventListener("keydown", onKey);
-  const onResize = () => {
-    sizeCanvases();
-    draw();
-  };
+  document.addEventListener("mousedown", onDocumentDown);
+  function onResize() {
+    if (!state.layout) return;
+    applyPanes();
+    layoutAndDraw();
+    detail.classList.toggle("compact", detail.parentElement.clientHeight < 470);
+    paintEventRows();
+    fitLanePanel();
+  }
   window.addEventListener("resize", onResize);
+  // Browser zoom or a move to another monitor changes the pixel ratio
+  // without always resizing the window. The canvases must follow.
+  let ratioQuery = null;
+  function watchRatio() {
+    if (ratioQuery) ratioQuery.removeEventListener("change", onRatio);
+    ratioQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    ratioQuery.addEventListener("change", onRatio);
+  }
+  function onRatio() {
+    watchRatio();
+    onResize();
+  }
+  watchRatio();
   start();
 
   return () => {
     document.removeEventListener("keydown", onKey);
+    document.removeEventListener("fullscreenchange", onFullscreenChange);
+    document.removeEventListener("mousedown", onDocumentDown);
     window.removeEventListener("resize", onResize);
+    if (ratioQuery) ratioQuery.removeEventListener("change", onRatio);
+    state.left = true;
+    window.clearTimeout(state.urlTimer);
+    filter.stop();
+    if (state.frame) window.cancelAnimationFrame(state.frame);
     video.pause();
     video.removeAttribute("src");
   };

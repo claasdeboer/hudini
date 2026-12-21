@@ -1,15 +1,15 @@
-"""Parses videos and inspects logs from the command line.
+"""Parses videos and examines logs from the command line.
 
-Every command takes at most one positional input. stdout carries data,
-and stderr carries diagnostics and progress. Output is readable by
-default, and ``--json`` switches to machine output. Fast commands do not
-import torch. The model layer loads inside the handlers that need it.
+Each command takes at most one positional input. stdout carries data, and
+stderr carries diagnostics and progress. By default, the output is
+human-readable, and ``--json`` changes it to machine output. Fast commands do
+not import torch. The model layer loads inside the handlers that need it.
 
 ``--signals`` takes signal names and group tokens. ``all`` selects every
-signal. ``pedals`` selects what a pedal press needs: pedals, pedal_label,
-arm, and instrument. The group token wins over the signal of the same
-name. ``detectors`` selects offscreen and tool_association. A leading
-``-`` subtracts, as in ``all,-detectors``.
+signal. ``pedals`` selects what a pedal press needs: pedals, pedal_label, arm,
+and instrument. The group token has priority over the signal with the same
+name. ``detectors`` selects offscreen and tool_association. A ``-`` at the
+start of a token subtracts, as in ``all,-detectors``.
 """
 
 import argparse
@@ -27,8 +27,10 @@ from pathlib import Path
 
 import msgspec
 
+from hudini.archive import Archive, log_locale
 from hudini.catalog import Catalog, CatalogEntry, PedalAction
 from hudini.corrections import correct, rules_from_settings
+from hudini.index import ArchiveIndex, IndexUnavailable, default_index_path
 from hudini.privacy import (
     Finding,
     load_templates,
@@ -36,12 +38,13 @@ from hudini.privacy import (
     matched_texts,
     screen,
 )
-from hudini.schema import Engine, Log, Observation, PedalColor, Signal
+from hudini.schema import Log, Observation, PedalColor, Signal
 from hudini.storage import load, write_frames
 from hudini.views import (
     FrameState,
     LaneName,
     apply_patches,
+    fold_runs,
     frame_view,
     interval_view,
     iter_frame_states,
@@ -67,17 +70,17 @@ def _signal(token: str) -> Signal:
     members = {member.value: member for member in Signal}
     if token not in members:
         valid = sorted(GROUPS) + sorted(members)
-        raise argparse.ArgumentTypeError(f"unknown signal {token!r}; valid: {valid}")
+        raise argparse.ArgumentTypeError(f"unknown signal {token!r}. Valid: {valid}")
     return members[token]
 
 
 def signal_selection(text: str) -> set[Signal]:
-    """The ``--signals`` value as a signal set: groups and names, with
-    ``-`` subtraction.
+    """The ``--signals`` value as a signal set: groups and names, with ``-``
+    subtraction.
 
     Raises:
-        argparse.ArgumentTypeError: an unknown token, or a selection
-            that ends up empty.
+        argparse.ArgumentTypeError: an unknown token, or a selection that has
+            no signals at the end.
     """
     selected: set[Signal] = set()
     for token in text.split(","):
@@ -110,7 +113,7 @@ def model_argument(text: str) -> tuple[str, Path]:
 
 
 def time_argument(text: str) -> float:
-    """A moment as seconds or ``h:mm:ss`` (fractions allowed)."""
+    """A moment as seconds or ``h:mm:ss`` (fractions are permitted)."""
     total = 0.0
     for part in text.split(":"):
         total = total * 60 + float(part)
@@ -118,11 +121,12 @@ def time_argument(text: str) -> float:
 
 
 def configure_logging(verbose: bool, quiet: bool) -> None:
-    """Configure the root logger, and silence the warnings stream.
+    """Configure the root logger, and suppress the warnings stream.
 
-    Library warnings (``warnings.warn``) are suppressed unless
-    ``verbose``. So is httpx's INFO line for every request, which
-    huggingface_hub triggers. Other log records are not affected.
+    If ``verbose`` is false, the function suppresses library warnings
+    (``warnings.warn``). It also suppresses the INFO line of httpx for each
+    request that huggingface_hub sends. This has no effect on other log
+    records.
     """
     level = logging.DEBUG if verbose else logging.WARNING if quiet else logging.INFO
     logging.basicConfig(
@@ -175,8 +179,8 @@ def parse_command(args: argparse.Namespace) -> int:
 
 
 def _frame_state_at(log: Log, at_s: float) -> FrameState | None:
-    """The last sampled frame at or before ``at_s``, or None before the
-    first frame."""
+    """The last sampled frame at or before ``at_s``, or None if ``at_s`` is
+    before the first frame."""
     found = None
     for fs in iter_frame_states(log):
         if fs.time_s > at_s:
@@ -190,7 +194,7 @@ def filter_token(text: str) -> str:
     ``--show lanes``."""
     valid = {member.value for member in Signal} | {member.value for member in LaneName}
     if text not in valid:
-        raise argparse.ArgumentTypeError(f"unknown signal {text!r}; valid: {sorted(valid)}")
+        raise argparse.ArgumentTypeError(f"unknown signal {text!r}. Valid: {sorted(valid)}")
     return text
 
 
@@ -209,7 +213,7 @@ def _query_rows(log: Log, show: str, at_s: float, signal: str | None) -> list[di
         return []
     if show == "fresh":
         return _observation_rows(list(fs.fresh), signal)
-    catalog = Catalog.load(locale=_log_locale(log))
+    catalog = Catalog.load(locale=log_locale(log.header))
     return [
         {
             "lane": lane.name,
@@ -221,13 +225,6 @@ def _query_rows(log: Log, show: str, at_s: float, signal: str | None) -> list[di
         for lane, value in lanes(fs, catalog).items()
         if signal is None or lane.name == signal
     ]
-
-
-def _log_locale(log: Log) -> str:
-    catalog_engine = log.header.engines.get(Engine.CATALOG)
-    if catalog_engine is None or catalog_engine.locale is None:
-        return "en"
-    return catalog_engine.locale
 
 
 def query_command(args: argparse.Namespace) -> int:
@@ -242,17 +239,17 @@ def query_command(args: argparse.Namespace) -> int:
 
 
 def artifact_stem(log_file: Path) -> str:
-    """The name a log's derived artifacts share: the log name without
-    its ``.hudini.jsonl.gz`` tail."""
+    """The name that the derived artifacts of a log share: the log name without
+    its ``.hudini.jsonl.gz`` suffix."""
     return log_file.name.removesuffix(".gz").removesuffix(".jsonl").removesuffix(".hudini")
 
 
 def write_artifacts(log: Log, log_file: Path, *, frames: bool, timeline: bool) -> list[Path]:
-    """Write the derived artifacts next to a log: the frames export and
-    the standalone timeline page. Applies the header's correction
-    rules, then masks matched sensitive popups. Returns the written
+    """Write the derived artifacts next to a log: the frames export and the
+    standalone timeline page. The function applies the correction rules of the
+    header, then masks the sensitive popups that match. It returns the written
     paths."""
-    catalog = Catalog.load(locale=_log_locale(log))
+    catalog = Catalog.load(locale=log_locale(log.header))
     rules = rules_from_settings(log.header.corrections)
     patches = correct(log, rules, catalog)
     corrected = apply_patches(log, patches)
@@ -272,16 +269,19 @@ def write_artifacts(log: Log, log_file: Path, *, frames: bool, timeline: bool) -
         timeline_file = log_file.with_name(stem + ".html")
         intervals = interval_view(log, patches, catalog)
         write_timeline(
-            timeline_file, video=_bake_row(log, stem, intervals, catalog), intervals=intervals
+            timeline_file,
+            video=_bake_row(log, stem, intervals, catalog),
+            intervals=fold_runs(intervals),
         )
         written.append(timeline_file)
     return written
 
 
 def _bake_row(log: Log, name: str, intervals: list, catalog: Catalog) -> dict:
-    """The baked page's video row: the ``/api/videos`` shape, with the
-    summary recomputed from the same corrected intervals."""
+    """The video row of the baked page: the ``/api/videos`` shape, with the
+    summary calculated again from the same corrected intervals."""
     footer = log.footer
+    summary = summarize(intervals, catalog)
     return {
         "name": name,
         "state": "complete",
@@ -292,7 +292,12 @@ def _bake_row(log: Log, name: str, intervals: list, catalog: Catalog) -> dict:
         "achieved_fps": footer.achieved_fps if footer is not None else None,
         "progress": None,
         "video_file": log.header.video.filename,
-        "summary": summarize(intervals, catalog).to_wire(),
+        "summary": summary.to_wire(),
+        "pedal_labels": {
+            use.name: labels
+            for use in summary.instruments
+            if (labels := catalog.pedal_labels(use.name)) is not None
+        },
     }
 
 
@@ -301,7 +306,7 @@ def timeline_command(args: argparse.Namespace) -> int:
     log_file = Path(args.log)
     log = load(log_file)
     if log.footer is None:
-        print(f"{log_file} is a partial parse; a timeline needs a finished log", file=sys.stderr)
+        print(f"{log_file} is a partial parse. A timeline needs a finished log", file=sys.stderr)
         return 2
     for file in write_artifacts(log, log_file, frames=args.frames, timeline=not args.no_timeline):
         print(file)
@@ -309,9 +314,9 @@ def timeline_command(args: argparse.Namespace) -> int:
 
 
 def _screen_parse(args: argparse.Namespace) -> Log:
-    """The screen's targeted parse: layout and popups, popups on every
-    decoded frame. Writes the log next to the video and reports its path
-    on stderr."""
+    """The targeted parse of the screen command: layout and popups, with popups
+    on every decoded frame. It writes the log next to the video and reports its
+    path on stderr."""
     from tqdm import tqdm
 
     from hudini.parser import Parser, log_path
@@ -351,7 +356,8 @@ def _finding_line(finding: Finding) -> str:
 def screen_command(args: argparse.Namespace) -> int:
     """Screen a video or a stored log for PII popups.
 
-    Exit codes follow grep: 0 is clean, 1 is findings, 2 is an error.
+    The exit codes are the same as for grep: 0 is clean, 1 is findings, 2 is an
+    error.
     """
     configure_logging(verbose=args.verbose, quiet=args.quiet)
     templates = load_templates()
@@ -359,7 +365,7 @@ def screen_command(args: argparse.Namespace) -> int:
         log = load(args.input)
         if log.footer is None:
             print(
-                f"{args.input} is a partial parse; the screen needs a finished log", file=sys.stderr
+                f"{args.input} is a partial parse. The screen needs a finished log", file=sys.stderr
             )
             return 2
     else:
@@ -406,18 +412,66 @@ def frame_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def serve_command(args: argparse.Namespace) -> int:
-    """Serve an archive directory in the browser until interrupted."""
+def index_command(args: argparse.Namespace) -> int:
+    """Update the index of an archive and print its path.
+
+    ``hudini serve`` does the same at start and on refresh. This command does
+    it in advance, after a batch of parses.
+    """
     if not Path(args.directory).expanduser().is_dir():
         print(f"{args.directory} is not a directory", file=sys.stderr)
         return 2
+    path = Path(args.index or default_index_path(args.directory))
+    if args.rebuild:
+        # The write-ahead files belong to the old file: left behind,
+        # SQLite would replay them into the new one.
+        for stale in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+            stale.unlink(missing_ok=True)
     try:
-        server = make_server(args.directory, host=args.host, port=args.port)
+        index = ArchiveIndex(path)
+    except IndexUnavailable as error:
+        print(error, file=sys.stderr)
+        return 1
+    archive = Archive(args.directory, index=index)
+    entries = archive.scan()
+    if archive.unavailable:
+        print(archive.unavailable, file=sys.stderr)
+        return 1
+    for name, reason in archive.unreadable.items():
+        print(f"not listed: {name}: {reason}", file=sys.stderr)
+
+    def report(done: int, total: int) -> None:
+        print(f"\rindexing {done} of {total}", end="", file=sys.stderr, flush=True)
+
+    derived = archive.enrich(report)
+    if derived:
+        print(file=sys.stderr)
+    print(f"{len(entries)} logs, {derived} newly indexed")
+    print(path)
+    return 0
+
+
+def serve_command(args: argparse.Namespace) -> int:
+    """Serve an archive directory in the browser until an interrupt stops the
+    server."""
+    if not Path(args.directory).expanduser().is_dir():
+        print(f"{args.directory} is not a directory", file=sys.stderr)
+        return 2
+    index = None
+    if not args.no_index:
+        try:
+            index = ArchiveIndex(args.index or default_index_path(args.directory))
+        except IndexUnavailable as error:
+            print(
+                f"{error}\nserving without an index: every start reads every log", file=sys.stderr
+            )
+    try:
+        server = make_server(args.directory, host=args.host, port=args.port, index=index)
     except OSError as error:
         if error.errno != errno.EADDRINUSE:
             raise
         print(
-            f"port {args.port} is already in use, maybe another hudini serve; pick one with --port",
+            f"port {args.port} is already in use, maybe by another hudini serve. Pick another port with --port",
             file=sys.stderr,
         )
         return 2
@@ -531,7 +585,8 @@ def _pods_output(catalog: Catalog, machine: bool) -> str:
 
 
 def _popups_output(locale: str, machine: bool) -> str | None:
-    """The sensitive-popup templates of one locale, or None when it has none."""
+    """The sensitive-popup templates of one locale, or None if the locale has
+    none."""
     templates = sorted(
         (template for template in load_templates() if template.locale == locale),
         key=lambda template: template.id,
@@ -549,7 +604,8 @@ def _popups_output(locale: str, machine: bool) -> str | None:
 
 
 def catalog_command(args: argparse.Namespace) -> int:
-    """List the bundled knowledge of one locale: pod strings, or popup templates."""
+    """List the bundled knowledge of one locale: pod strings, or popup
+    templates."""
     if CatalogTopic(args.topic) is CatalogTopic.POPUPS:
         output = _popups_output(locale=args.locale, machine=args.json)
         if output is None:
@@ -649,10 +705,24 @@ def build_argument_parser() -> argparse.ArgumentParser:
 
     serve = commands.add_parser("serve", help="serve an archive directory in the browser")
     serve.add_argument("directory", nargs="?", default=".", type=Path)
-    serve.add_argument("--host", default=DEFAULT_HOST, help="bind address; localhost on purpose")
+    serve.add_argument("--host", default=DEFAULT_HOST, help="bind address, localhost on purpose")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
     serve.add_argument("--no-browser", action="store_true", help="do not open the browser")
+    serve.add_argument(
+        "--index", type=Path, help="index file (default: one per archive in your cache)"
+    )
+    serve.add_argument("--no-index", action="store_true", help="read every log at every start")
     serve.set_defaults(handler=serve_command)
+
+    index = commands.add_parser("index", help="build or refresh the index of an archive directory")
+    index.add_argument("directory", nargs="?", default=".", type=Path)
+    index.add_argument(
+        "--index", type=Path, help="index file (default: one per archive in your cache)"
+    )
+    index.add_argument(
+        "--rebuild", action="store_true", help="discard the index and read every log"
+    )
+    index.set_defaults(handler=index_command)
 
     catalog = commands.add_parser(
         "catalog", help="list the bundled knowledge: pod strings, or popup templates"

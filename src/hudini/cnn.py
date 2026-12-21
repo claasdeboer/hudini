@@ -1,7 +1,8 @@
-"""Classifies pod crops with the checkpoint-backed networks, one class per model.
+"""Classifies pod crops with networks from checkpoints, with one class for each
+model.
 
-Each class holds a loaded model and its device. It classifies a batch of
-crops in one call. The preprocessing functions define the crop geometry.
+Each class holds a loaded model and its device. It classifies a batch of crops
+in one call. The preprocessing functions define the crop geometry.
 Training and inference must use the same functions.
 """
 
@@ -21,9 +22,8 @@ IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 DIGIT_INPUT_SIZE = 24
-# Reference geometry (px) used as a ratio: the arm square spans ~53 px
-# of a 314 px-wide pod. Pod width is the anchor because it is identical
-# for camera and instrument pods.
+# The arm square spans ~53 px of a 314 px-wide pod, used as a ratio. Pod
+# width is the anchor because camera and instrument pods share it.
 POD_W_REF = 314
 ARM_CROP_SIZE = 53
 
@@ -34,8 +34,10 @@ END_MARGIN_FRAC = 0.25
 
 
 def pad_pod_to_aspect(rgb: np.ndarray) -> np.ndarray:
-    """Black-pad a status-pod crop to the model's W:H aspect, so the
-    resize that follows cannot distort it."""
+    """Pad a status-pod crop with black to the W:H aspect of the model.
+
+    Thus the resize that follows cannot distort the crop.
+    """
     height, width = rgb.shape[:2]
     target_ratio = STATUS_INPUT_WIDTH / STATUS_INPUT_HEIGHT
     ratio = width / height
@@ -55,7 +57,7 @@ def pad_pod_to_aspect(rgb: np.ndarray) -> np.ndarray:
 
 
 def status_input_tensor(pod_rgb: np.ndarray) -> torch.Tensor:
-    """A status pod as the CNN's (3, H, W) ImageNet-normalized tensor."""
+    """A status pod as the (3, H, W) ImageNet-normalized tensor of the CNN."""
     padded = pad_pod_to_aspect(pod_rgb)
     resized = cv2.resize(
         padded, (STATUS_INPUT_WIDTH, STATUS_INPUT_HEIGHT), interpolation=cv2.INTER_LINEAR
@@ -65,7 +67,7 @@ def status_input_tensor(pod_rgb: np.ndarray) -> torch.Tensor:
 
 
 class StatusClassifier:
-    """The camera pod's binary active/inactive CNN."""
+    """The binary active/inactive CNN of the camera pod."""
 
     def __init__(self, model: nn.Module, device: str) -> None:
         self._model = model
@@ -73,8 +75,9 @@ class StatusClassifier:
 
     @classmethod
     def load(cls, checkpoint: Path, device: str) -> "StatusClassifier":
-        """Load the checkpoint. Its ``model_name``/``arch`` key names
-        the timm architecture.
+        """Load the checkpoint.
+
+        Its ``model_name``/``arch`` key names the timm architecture.
 
         Raises:
             FileNotFoundError: the checkpoint file is missing.
@@ -95,7 +98,7 @@ class StatusClassifier:
         return cls(model=model, device=device)
 
     def classify(self, pods: list[np.ndarray]) -> list[tuple[Status, float]]:
-        """One (status, probability) per RGB status-pod crop."""
+        """One (status, probability) for each RGB status-pod crop."""
         if not pods:
             return []
 
@@ -112,9 +115,11 @@ class StatusClassifier:
 
 
 class ArmDigitNet(nn.Module):
-    """VGG-style CNN for 24x24 grayscale digit classification: three 3x3
-    convolution stages with BatchNorm and ReLU, max-pool downsampling,
-    and a global-average-pooling head. ~6k parameters."""
+    """A VGG-style CNN that classifies 24x24 grayscale digits.
+
+    It has three 3x3 convolution stages with BatchNorm and ReLU, max-pool
+    downsampling, and a global-average-pooling head. It has ~6k parameters.
+    """
 
     def __init__(self, input_size: int = DIGIT_INPUT_SIZE, num_classes: int = 4) -> None:
         super().__init__()
@@ -143,11 +148,11 @@ class ArmDigitNet(nn.Module):
 
 
 def crop_arm_region(pod_rgb: np.ndarray) -> np.ndarray:
-    """The crop of the arm square at the pod's left edge.
+    """The crop of the arm square at the left edge of the pod.
 
-    The side scales with pod width (``ARM_CROP_SIZE`` at ``POD_W_REF``)
-    and is clamped to the pod size, so taller camera pods get the same
-    crop as instrument pods at the same resolution.
+    The side scales with the pod width (``ARM_CROP_SIZE`` at ``POD_W_REF``).
+    The function clamps the side to the pod size. Thus a taller camera pod gets
+    the same crop as an instrument pod at the same resolution.
     """
     height, width = pod_rgb.shape[:2]
     size = min(max(1, round(width * ARM_CROP_SIZE / POD_W_REF)), height, width)
@@ -156,14 +161,16 @@ def crop_arm_region(pod_rgb: np.ndarray) -> np.ndarray:
 
 
 def arm_input_array(pod_rgb: np.ndarray, input_size: int) -> np.ndarray:
-    """The arm crop as the CNN's grayscale float array in [0, 1]."""
+    """The arm crop as a grayscale float array in [0, 1], the input of the
+    CNN."""
     gray = cv2.cvtColor(crop_arm_region(pod_rgb), cv2.COLOR_RGB2GRAY)
     resized = cv2.resize(gray, (input_size, input_size), interpolation=cv2.INTER_AREA)
     return resized.astype(np.float32) / 255.0
 
 
 class ArmDigitClassifier:
-    """The arm-digit CNN: which digit (1-4) a pod's left circle shows."""
+    """The arm-digit CNN: the digit (1-4) that the left circle of a pod
+    shows."""
 
     def __init__(self, model: ArmDigitNet, device: str) -> None:
         self._model = model
@@ -184,7 +191,7 @@ class ArmDigitClassifier:
         return cls(model=model, device=device)
 
     def classify(self, pods: list[np.ndarray]) -> list[tuple[int, float]]:
-        """One (digit, probability) per RGB status-pod crop."""
+        """One (digit, probability) for each RGB status-pod crop."""
         if not pods:
             return []
 
@@ -199,8 +206,8 @@ class ArmDigitClassifier:
 def end_centers(box: Box) -> tuple[int, list[tuple[int, int]]]:
     """The end-square side and the two end centers of a detected bar.
 
-    The ends sit inward by half the bar thickness. The digit glyph
-    lives at one of them.
+    Each end is half the bar thickness inward from the edge of the bar. The
+    digit glyph is at one of the two ends.
     """
     if box.w >= box.h:
         thickness, center_y = box.h, box.y + box.h // 2
@@ -215,8 +222,10 @@ def end_centers(box: Box) -> tuple[int, list[tuple[int, int]]]:
 def crop_square(
     image: np.ndarray, center_x: int, center_y: int, side: int, out_size: int
 ) -> np.ndarray | None:
-    """A square crop around a center, resized to ``out_size``. None
-    when it falls (almost) entirely off the image."""
+    """A square crop around a center, resized to ``out_size``.
+
+    The result is None when the crop is (almost) fully outside the image.
+    """
     height, width = image.shape[:2]
     radius = side // 2
     crop = image[
@@ -231,9 +240,9 @@ def crop_square(
 class OffscreenDigitClassifier:
     """The arm digit (1-4) of a detected off-screen bar, from its end crops.
 
-    Four independent sigmoid heads, one per arm. The strongest head
-    across both end crops names the arm. Below the checkpoint threshold
-    the classifier abstains.
+    The classifier has one sigmoid head for each arm. The strongest head across
+    the two end crops names the arm. If the strongest score is less than the
+    checkpoint threshold, the classifier abstains.
     """
 
     def __init__(
@@ -254,8 +263,9 @@ class OffscreenDigitClassifier:
 
     @classmethod
     def load(cls, checkpoint: Path, device: str) -> "OffscreenDigitClassifier":
-        """Load the checkpoint. Its ``backbone`` key names the timm
-        architecture.
+        """Load the checkpoint.
+
+        Its ``backbone`` key names the timm architecture.
 
         Raises:
             FileNotFoundError: the checkpoint file is missing.
@@ -275,10 +285,12 @@ class OffscreenDigitClassifier:
         )
 
     def classify(self, region_rgb: np.ndarray, boxes: list[Box]) -> list[tuple[int | None, float]]:
-        """One (arm, score) per bar box. The arm is None on abstain.
+        """One (arm, score) for each bar box.
 
-        ``region_rgb`` is the image the boxes live in. The model was
-        trained on BGR decodes, so the conversion happens here.
+        The arm is None when the classifier abstains.
+
+        ``region_rgb`` is the image that contains the boxes. The training data
+        of the model are BGR decodes, so this method converts the image to BGR.
         """
         region_bgr = region_rgb[:, :, ::-1]
         return [self._read_bar(region_bgr, box) for box in boxes]

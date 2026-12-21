@@ -1,14 +1,15 @@
-"""Derives views from the observation log without changing it.
+"""Derives views from the log. It does not change the log.
 
-Every function here derives from observations and never changes them.
-The raw lenses are :func:`snapshot` and :func:`iter_frame_states`. The
-interval view is :func:`interval_view` over :func:`lanes` and
-:func:`encode_runs`, and :func:`summarize` folds intervals into the case
-summary. The corrections feed :class:`Patch` values through
-:func:`apply_patches` and :class:`LogView`. This module does not import
-torch or paddleocr.
+The raw lenses are :func:`snapshot` and :func:`iter_frame_states`. The interval
+view is :func:`interval_view` over :func:`lanes` and :func:`encode_runs`.
+:func:`summarize` folds intervals into the case summary. The correction rules
+use :class:`Patch` values, :func:`apply_patches`, and :class:`LogView`. This
+module does not import torch or paddleocr.
 """
 
+import re
+import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -16,6 +17,7 @@ from typing import Protocol
 
 import msgspec
 from msgspec.structs import replace
+from rapidfuzz.distance import Levenshtein
 
 from hudini.catalog import ResolvedAlias
 from hudini.schema import (
@@ -45,10 +47,11 @@ from hudini.schema import (
 
 
 def payload[P: msgspec.Struct](obs: Observation, kind: type[P]) -> P:
-    """The observation's value as its known payload type.
+    """The value of the observation as its known payload type.
 
     Raises:
-        TypeError: the value is not of that type, a mis-keyed observation.
+        TypeError: the value is not of that type, which shows a mis-keyed
+            observation.
     """
     if not isinstance(obs.value, kind):
         raise TypeError(
@@ -58,7 +61,8 @@ def payload[P: msgspec.Struct](obs: Observation, kind: type[P]) -> P:
 
 
 class LaneName(StrEnum):
-    """The output lanes: what the intervals and the timeline track."""
+    """The output lanes: the facts that the intervals and the timeline
+    track."""
 
     STATUS = "status"
     INSTRUMENT = "instrument"
@@ -78,9 +82,10 @@ class Lane:
     """One strip of the output: one kind of fact about one identity.
 
     Attributes:
-        arm: the arm identity the strip tracks, for pod-scoped lanes.
-        column: the screen column the pod sits in, for pod-scoped lanes.
-        key: identity extension, e.g. ``(text,)`` for a popup message.
+        arm: the arm identity that the strip tracks, for pod-scoped lanes.
+        column: the screen column of the pod, for pod-scoped lanes.
+        key: the identity extension, for example ``(text,)`` for a popup
+            message.
     """
 
     name: LaneName
@@ -91,10 +96,10 @@ class Lane:
 
 @dataclass(frozen=True, slots=True)
 class Interval:
-    """One temporal run of one lane. ``[start_s, end_s)``, half-open.
+    """One run of one lane in time, ``[start_s, end_s)``, half-open.
 
     Attributes:
-        value: what the lane showed, or None when no value ever resolved.
+        value: what the lane showed, or None if no value ever resolved.
     """
 
     lane: LaneName
@@ -114,22 +119,22 @@ class PatchAction(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Patch:
-    """A correction's rewrite of what a sensor "would have said".
+    """The change that a correction makes to what a sensor said.
 
-    ``DELETE`` skips covered observations, as if the sensor did not read.
-    ``SET`` replaces their value: None reads as confirmed absence, a
-    payload reads as that value. A patch never changes an observation's
-    time or score.
+    ``DELETE`` skips the covered observations, as if the sensor did not read.
+    ``SET`` replaces their value. A None value means definite absence, and a
+    payload means that value. A patch never changes the time or the score of an
+    observation.
 
     Attributes:
-        start_s: span start, inclusive.
-        end_s: span end, exclusive. Equal to ``start_s`` for a point
-            patch, which covers exactly that time.
-        by: the rule that fired, e.g. ``"debounce:status"``.
-        value: SET only.
+        start_s: the start of the span, inclusive.
+        end_s: the end of the span, exclusive. It is equal to ``start_s`` for a
+            point patch, which covers exactly that time.
+        by: the rule that made the patch, for example ``"debounce:status"``.
+        value: only for SET.
 
     Raises:
-        ValueError: a DELETE patch carries a value.
+        ValueError: a DELETE patch has a value.
     """
 
     signal: Signal
@@ -145,18 +150,19 @@ class Patch:
             raise ValueError("a DELETE patch cannot carry a value")
 
     def covers(self, time_s: float) -> bool:
-        """Whether an observation at ``time_s`` falls inside this patch."""
+        """Whether an observation at ``time_s`` is inside this patch."""
         if self.start_s == self.end_s:
             return time_s == self.start_s
         return self.start_s <= time_s < self.end_s
 
 
 class PatchSweep:
-    """The patches of one (signal, key), queried in time order.
+    """The patches of one (signal, key), for queries in time order.
 
-    Call ``covering`` with times that do not decrease. A patch becomes
-    active when the query time reaches its start. It retires when it can
-    cover no later time. So one pass over a log touches each patch once.
+    The caller must call ``covering`` with times that do not decrease. A patch
+    becomes active when the query time gets to its start. The sweep removes a
+    patch when it cannot cover a later time. As a result, one pass over a log
+    uses each patch one time.
     """
 
     def __init__(self, patches: list[tuple[int, Patch]]) -> None:
@@ -165,7 +171,7 @@ class PatchSweep:
         self._active: dict[int, Patch] = {}
 
     def covering(self, time_s: float) -> list[Patch]:
-        """The patches covering ``time_s``, in application order."""
+        """The patches that cover ``time_s``, in application order."""
         pending = self._pending
         while self._next < len(pending) and pending[self._next][1].start_s <= time_s:
             index, patch = pending[self._next]
@@ -178,10 +184,10 @@ class PatchSweep:
 
 
 def apply_patches(log: Iterable[Observation], patches: Iterable[Patch]) -> list[Observation]:
-    """The corrected observations: ``patches`` applied in order.
+    """The corrected observations, with ``patches`` applied in order.
 
-    Later patches see the effects of earlier patches, the order of the
-    correction pass. ``log`` must be time-sorted.
+    Later patches see the effects of earlier patches, as in the correction
+    pass. ``log`` must be time-sorted.
     """
     grouped: dict[tuple, list[tuple[int, Patch]]] = {}
     for index, patch in enumerate(patches):
@@ -204,8 +210,8 @@ def apply_patches(log: Iterable[Observation], patches: Iterable[Patch]) -> list[
 def snapshot(log: Iterable[Observation], at_s: float) -> dict[tuple, Observation]:
     """The state of every key at one time: carry-forward, as a function.
 
-    A valued observation updates its key, a None value clears it, and keys
-    never observed are absent. ``log`` must be time-sorted.
+    An observation with a value updates its key, and a None value clears the
+    key. Keys without observations are absent. ``log`` must be time-sorted.
     """
     state: dict[tuple, Observation] = {}
     for obs in log:
@@ -221,12 +227,13 @@ def snapshot(log: Iterable[Observation], at_s: float) -> dict[tuple, Observation
 
 @dataclass(frozen=True, slots=True)
 class FrameState:
-    """One sampled frame, through the frame lens.
+    """One sampled frame, as the frame lens shows it.
 
     Attributes:
-        fresh: the observations of this frame, what happened.
-        state: the snapshot at this time, this frame included, what is
-            true. A per-frame copy, so a change affects nothing else.
+        fresh: the observations of this frame, that is, what happened.
+        state: the snapshot at this time, with this frame included, that is,
+            what is true. Each frame gets its own copy, so a change to it
+            affects nothing else.
     """
 
     time_s: float
@@ -236,8 +243,8 @@ class FrameState:
 
     @property
     def geometry(self) -> FrameGeometry | None:
-        """The frame's geometry from its state, or None when the UI was
-        not parsed."""
+        """The geometry of the frame from its state, or None for a frame
+        without parsed UI."""
         held = self.state.get((Signal.LAYOUT,))
         if held is None or not isinstance(held.value, FrameGeometry):
             return None
@@ -245,10 +252,10 @@ class FrameState:
 
 
 def iter_frame_states(observations: Iterable[Observation]) -> Iterator[FrameState]:
-    """One :class:`FrameState` per sampled frame, in time order.
+    """One :class:`FrameState` for each sampled frame, in time order.
 
-    ``observations`` must be time-sorted; frames are delimited by the
-    ``frame`` field changing.
+    ``observations`` must be time-sorted. A change of the ``frame`` field
+    starts a new frame.
     """
     state: dict[tuple, Observation] = {}
     fresh: list[Observation] = []
@@ -273,12 +280,13 @@ def iter_frame_states(observations: Iterable[Observation]) -> Iterator[FrameStat
 
 @dataclass(frozen=True, slots=True)
 class LogView:
-    """The correction rules' read-only view of the corrected-so-far log."""
+    """The read-only view of the corrected-so-far log that the correction rules
+    use."""
 
     observations: tuple[Observation, ...]
 
     def series(self, signal: Signal) -> dict[tuple, tuple[Observation, ...]]:
-        """Each key's observations of one signal, through time."""
+        """The observations of one signal for each key, through time."""
         grouped: dict[tuple, list[Observation]] = {}
         for obs in self.observations:
             if obs.signal is signal:
@@ -286,15 +294,15 @@ class LogView:
         return {key: tuple(entries) for key, entries in grouped.items()}
 
     def frames(self) -> Iterator[FrameState]:
-        """One :class:`FrameState` per frame."""
+        """One :class:`FrameState` for each frame."""
         return iter_frame_states(self.observations)
 
 
 class ActionCatalog(Protocol):
-    """What the lane projection needs from the catalog."""
+    """The part of the catalog that the lane projection needs."""
 
     def pedal_action(self, *, instrument: str, color: PedalColor, label: str | None) -> str | None:
-        """The action a pressed pedal delivers, or None when unknown."""
+        """The action that a pressed pedal gives, or None if it is unknown."""
         ...
 
 
@@ -416,7 +424,7 @@ def _project_tool_association(
                 yield Lane(name=LaneName.TOOL_ASSOCIATION, arm=badge.arm), None
 
 
-# One projector per signal; None means the signal paints no lanes of its
+# One projector per signal. None means the signal paints no lanes of its
 # own. The registry checks this table is complete.
 LANE_PROJECTORS: dict[Signal, Projector | None] = {
     Signal.LAYOUT: _project_layout,
@@ -434,11 +442,10 @@ LANE_PROJECTORS: dict[Signal, Projector | None] = {
 
 
 def lanes(fs: FrameState, catalog: ActionCatalog) -> dict[Lane, str | None]:
-    """The complete lane snapshot of one frame: what a timeline cursor shows.
+    """The full lane snapshot of one frame: what a timeline cursor shows.
 
-    A frame without geometry (the UI was not parsed) paints only the
-    ``NO_UI`` lane. A None value is a lane whose value has not resolved
-    yet.
+    A frame without geometry (no parsed UI) gives only the ``NO_UI`` lane. A
+    None value is a lane whose value is not resolved yet.
     """
     if (Signal.LAYOUT,) not in fs.state:
         return {Lane(name=LaneName.NO_UI): None}
@@ -451,13 +458,13 @@ def lanes(fs: FrameState, catalog: ActionCatalog) -> dict[Lane, str | None]:
 
 
 def encode_runs(frames: Iterable[tuple[float, dict[Lane, str | None]]]) -> list[Interval]:
-    """Run-length encoding over lane snapshots, domain-free.
+    """Run-length encoding over lane snapshots, without domain knowledge.
 
-    A new lane opens an interval, a missing lane closes it, and a change
-    between two real values splits. A None value is pending: the first
-    real value fills the run backwards, and None itself never splits.
-    Runs are half-open; the last open runs close one sample spacing past
-    the final frame.
+    A new lane opens an interval, and a missing lane closes it. A change
+    between two real values splits the interval. A None value is pending: the
+    first real value fills the run backward, and None itself never splits a
+    run. Runs are half-open. The last open runs close one sample spacing after
+    the last frame.
     """
     intervals: list[Interval] = []
     open_runs: dict[Lane, dict] = {}
@@ -503,34 +510,191 @@ def encode_runs(frames: Iterable[tuple[float, dict[Lane, str | None]]]) -> list[
 def interval_view(
     log: Iterable[Observation], patches: Iterable[Patch], catalog: ActionCatalog
 ) -> list[Interval]:
-    """The intervals: one entry per temporal run of one lane."""
+    """The intervals: one entry for each run of one lane in time."""
     corrected = apply_patches(log, patches)
     frames = ((fs.time_s, lanes(fs, catalog)) for fs in iter_frame_states(corrected))
     return encode_runs(frames)
 
 
 SUMMARY_VERSION = 1
-"""Version of the :class:`Summary` shape a log footer embeds."""
+"""The version of the :class:`Summary` shape that a log footer embeds."""
 
 INTERVALS_VERSION = 1
-"""Version of the interval shape and lane vocabulary a log appendix
-embeds."""
+"""The version of the interval shape and the lane vocabulary that a log
+appendix embeds."""
 
 
 def intervals_to_wire(intervals: list[Interval]) -> list[dict]:
-    """The intervals as the plain JSON objects an appendix carries.
+    """The intervals as the plain JSON objects that an appendix carries.
 
-    The shape is exactly what a JSON round trip gives, so an appendix
-    built in memory equals the same appendix read back from disk.
+    The function does a JSON round trip. As a result, an appendix built in
+    memory is equal to an appendix read back from disk.
     """
     return msgspec.json.decode(msgspec.json.encode(intervals))
 
 
-def intervals_from_appendix(appendix: Appendix | None) -> list[Interval] | None:
-    """The appendix's intervals, when present at the current version.
+TEXT_GAP_S: dict[str, float] = {LaneName.POPUP: 1.5, LaneName.BANNER: 3.0}
+"""If a message comes back within this many seconds, it did not leave the
+screen. The OCR missed a frame."""
 
-    Returns None for a missing appendix or one of another version, so a
-    stale cache degrades to a live derivation, never to an error.
+INSTRUMENT_GAP_S = 3.0
+"""The same gap for an instrument name on one arm."""
+
+NEAR_TEXT_MIN_LENGTH = 12
+NEAR_TEXT_MAX_EDITS = 2
+NEAR_TEXT_MAX_AFFIX = 3
+
+
+def fold_text(text: str) -> str:
+    """The form that two readings of one message share.
+
+    The form is lowercase, with umlauts and ß changed to plain letters,
+    hyphenated line breaks joined, and punctuation and spacing changed to
+    single spaces.
+    """
+    text = re.sub(r"(\w)-\s+(\w)", r"\1\2", text.lower()).replace("ß", "ss")
+    text = "".join(
+        char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char)
+    )
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def _near_text(left: str, right: str) -> bool:
+    """Whether two folded texts are one message that OCR read two times.
+
+    This is true if they are equal, or if they are long enough to judge and
+    differ by a few stray characters.
+    """
+    if left == right:
+        return True
+    if max(len(left), len(right)) < NEAR_TEXT_MIN_LENGTH:
+        return False
+    contained = left in right or right in left
+    if contained and abs(len(left) - len(right)) <= NEAR_TEXT_MAX_AFFIX:
+        return True
+    edits = Levenshtein.distance(left, right, score_cutoff=NEAR_TEXT_MAX_EDITS)
+    return edits <= NEAR_TEXT_MAX_EDITS
+
+
+def _canonical_texts(values: Iterable[str]) -> dict[str, tuple[str, str]]:
+    """Map each raw text to ``(key, spelling)``.
+
+    ``key`` is the folded form of the most frequent reading that the text is
+    near. ``spelling`` is the most frequent raw spelling of that reading.
+    """
+    spellings: dict[str, Counter[str]] = {}
+    for value in values:
+        spellings.setdefault(fold_text(value), Counter())[value] += 1
+    ranked = sorted(spellings, key=lambda folded: -sum(spellings[folded].values()))
+    homes: list[str] = []
+    home_of: dict[str, str] = {}
+    for folded in ranked:
+        home = next((known for known in homes if _near_text(known, folded)), None)
+        if home is None:
+            homes.append(folded)
+            home = folded
+        home_of[folded] = home
+    display = {home: spellings[home].most_common(1)[0][0] for home in homes}
+    return {
+        value: (home_of[folded], display[home_of[folded]])
+        for folded, counter in spellings.items()
+        for value in counter
+    }
+
+
+def fold_runs(intervals: Iterable[Interval]) -> list[Interval]:
+    """Join the runs that are one thing that OCR read more than one time.
+
+    In the interval view, an OCR variant of a popup is its own run. A name that
+    is missing for a frame splits its run. For each arm, this function joins:
+
+    - Popup and banner runs whose texts are near the same string and that come
+      one after the other within ``TEXT_GAP_S``. The joined run uses the most
+      frequent spelling.
+    - Instrument runs of one name that come one after the other within
+      ``INSTRUMENT_GAP_S``, with no other instrument between them.
+
+    All other lanes stay unchanged. The result is in order of start time.
+    """
+    intervals = list(intervals)
+    folded: list[Interval] = []
+    text_runs: dict[str, list[Interval]] = {}
+    instrument_runs: dict[int | None, list[Interval]] = {}
+    for interval in intervals:
+        if interval.lane in TEXT_GAP_S and interval.value:
+            text_runs.setdefault(interval.lane, []).append(interval)
+        elif interval.lane == LaneName.INSTRUMENT:
+            instrument_runs.setdefault(interval.arm, []).append(interval)
+        else:
+            folded.append(interval)
+
+    for lane, runs in text_runs.items():
+        canonical = _canonical_texts(run.value or "" for run in runs)
+        open_runs: dict[tuple[int | None, str], int] = {}
+        joined: list[Interval] = []
+        for run in sorted(runs, key=lambda entry: entry.start_s):
+            key, spelling = canonical[run.value or ""]
+            position = open_runs.get((run.arm, key))
+            last = joined[position] if position is not None else None
+            if (
+                last is not None
+                and position is not None
+                and run.start_s - last.end_s <= TEXT_GAP_S[lane]
+            ):
+                joined[position] = Interval(
+                    lane=last.lane,
+                    arm=last.arm,
+                    column=last.column,
+                    start_s=last.start_s,
+                    end_s=max(last.end_s, run.end_s),
+                    value=spelling,
+                )
+            else:
+                open_runs[(run.arm, key)] = len(joined)
+                joined.append(
+                    Interval(
+                        lane=run.lane,
+                        arm=run.arm,
+                        column=run.column,
+                        start_s=run.start_s,
+                        end_s=run.end_s,
+                        value=spelling,
+                    )
+                )
+        folded.extend(joined)
+
+    for runs in instrument_runs.values():
+        joined = []
+        for run in sorted(runs, key=lambda entry: entry.start_s):
+            last = joined[-1] if joined else None
+            if (
+                last is not None
+                and last.value == run.value
+                and run.start_s - last.end_s <= INSTRUMENT_GAP_S
+            ):
+                joined[-1] = Interval(
+                    lane=last.lane,
+                    arm=last.arm,
+                    column=last.column,
+                    start_s=last.start_s,
+                    end_s=max(last.end_s, run.end_s),
+                    value=last.value,
+                )
+            else:
+                joined.append(run)
+        folded.extend(joined)
+
+    folded.sort(key=lambda entry: entry.start_s)
+    return folded
+
+
+def intervals_from_appendix(appendix: Appendix | None) -> list[Interval] | None:
+    """The intervals of the appendix, if the appendix is present at the current
+    version.
+
+    Returns None for a missing appendix or for an appendix of a different
+    version. As a result, a stale cache causes a live derivation, never an
+    error.
     """
     if appendix is None or appendix.intervals_version != INTERVALS_VERSION:
         return None
@@ -542,21 +706,21 @@ UNKNOWN_INSTRUMENT_TYPE = "unknown"
 
 
 class SummaryCatalog(ActionCatalog, Protocol):
-    """What the summary fold needs from the catalog."""
+    """The part of the catalog that the summary fold needs."""
 
     def resolve(self, alias: str) -> ResolvedAlias | None:
-        """The facts of an exact alias, or None for an unknown one."""
+        """The facts of an exact alias, or None for an unknown alias."""
         ...
 
 
 class InstrumentUse(msgspec.Struct, frozen=True):
-    """One instrument's use in the case.
+    """The use of one instrument in the case.
 
     Attributes:
-        type: the catalog class, or ``unknown`` for a name the catalog
+        type: the catalog class, or ``unknown`` for a name that the catalog
             does not know.
-        duration_s: total mounted time in seconds.
-        arms: the arms that carried it, sorted.
+        duration_s: the total mounted time in seconds.
+        arms: the arms that carried the instrument, sorted.
     """
 
     name: str
@@ -566,10 +730,10 @@ class InstrumentUse(msgspec.Struct, frozen=True):
 
 
 class RunTotals(msgspec.Struct, frozen=True):
-    """Run count and total duration for one on-off lane.
+    """The run count and the total duration for one on-off lane.
 
-    Counts count runs, never detections, so the numbers do not change
-    with the sampling rate.
+    The count is the number of runs, not of detections. As a result, the
+    numbers do not change with the sampling rate.
     """
 
     count: int
@@ -577,12 +741,11 @@ class RunTotals(msgspec.Struct, frozen=True):
 
 
 class OffscreenRuns(msgspec.Struct, frozen=True):
-    """Off-screen indicator runs for one arm and one bar status.
+    """The off-screen indicator runs for one arm and one bar status.
 
     Attributes:
-        arm: None when the arm digit was not resolved.
-        status: what the bar showed, or None when the detector could not
-            tell.
+        arm: None if the arm digit did not resolve.
+        status: what the bar showed, or None if the detector class is unknown.
     """
 
     arm: int | None
@@ -592,10 +755,10 @@ class OffscreenRuns(msgspec.Struct, frozen=True):
 
 
 class ToolAssociationRuns(msgspec.Struct, frozen=True):
-    """Association-badge runs for one arm.
+    """The association-badge runs for one arm.
 
     Attributes:
-        arm: None when the arm digit was not resolved.
+        arm: None if the arm digit did not resolve.
     """
 
     arm: int | None
@@ -606,14 +769,16 @@ class ToolAssociationRuns(msgspec.Struct, frozen=True):
 class Summary(msgspec.Struct, frozen=True):
     """What happened in the case, folded from the corrected intervals.
 
-    Case facts only: run facts such as filename, duration, and fps live
-    in the header and the footer beside the summary. Durations are
-    seconds, rounded to milliseconds. Every tuple has a deterministic
-    order, so the same log gives the same summary bytes.
+    The summary holds case facts only. Facts of the parse, such as the
+    filename, the duration, and the fps, are in the header and the footer next
+    to the summary. Durations are in seconds, rounded to milliseconds. Every
+    tuple has a deterministic order, so the same log gives the same summary
+    bytes.
 
     Attributes:
-        actions_by_pedal: press run counts per action, split by pedal
-            color. Empty for a summary written before the field existed.
+        actions_by_pedal: the number of press runs for each action, split by
+            pedal color. It is empty in a summary that hudini wrote before this
+            field existed.
     """
 
     instruments: tuple[InstrumentUse, ...]
@@ -632,20 +797,20 @@ class Summary(msgspec.Struct, frozen=True):
     actions_by_pedal: dict[PedalColor, dict[str, int]] = {}
 
     def to_wire(self) -> dict:
-        """The summary as the plain JSON object a footer embeds.
+        """The summary as the plain JSON object that a footer embeds.
 
-        The shape is exactly what a JSON round trip gives, so a footer
-        built in memory equals the same footer read back from disk.
+        The method does a JSON round trip. As a result, a footer built in
+        memory is equal to a footer read back from disk.
         """
         return msgspec.json.decode(msgspec.json.encode(self))
 
     @classmethod
     def from_footer(cls, footer: Footer) -> "Summary | None":
-        """The footer's summary, when present at the current version.
+        """The summary of the footer, if it is present at the current version.
 
-        Returns None for a footer without a summary or with a summary
-        of another version. The value is never converted to the typed
-        shape in that case, so an old shape cannot fail the read.
+        Returns None for a footer without a summary or with a summary of a
+        different version. As a result, an old shape cannot cause the read to
+        fail.
         """
         if footer.summary is None or footer.summary_version != SUMMARY_VERSION:
             return None
@@ -655,9 +820,10 @@ class Summary(msgspec.Struct, frozen=True):
 def summarize(intervals: Iterable[Interval], catalog: SummaryCatalog) -> Summary:
     """Fold intervals into the case summary.
 
-    Instruments are listed by first appearance. An instrument run whose
-    name never resolved is not attributed. ``instrument_changes`` counts
-    a mount that follows a different mount on the same arm.
+    The summary lists the instruments in order of first appearance. It does not
+    attribute an instrument run whose name never resolved.
+    ``instrument_changes`` counts a mount that follows a different mount on the
+    same arm.
     """
     instruments: dict[str, dict] = {}
     changes = 0
@@ -770,7 +936,7 @@ def summarize(intervals: Iterable[Interval], catalog: SummaryCatalog) -> Summary
 def summary_view(
     log: Iterable[Observation], patches: Iterable[Patch], catalog: SummaryCatalog
 ) -> Summary:
-    """The summary: one struct of case facts per video."""
+    """The summary: one struct of case facts for each video."""
     return summarize(interval_view(log, patches, catalog), catalog)
 
 
@@ -778,8 +944,8 @@ RecordValue = str | int | float | bool | None
 
 
 def _shaped(obs: Observation, at_s: float, value: RecordValue) -> dict:
-    """The uniform record entry: value, rounded score, and
-    ``observed_at_s`` when the value came from an earlier frame."""
+    """The uniform record entry: the value, the rounded score, and
+    ``observed_at_s`` if the value came from an earlier frame."""
     entry: dict = {"value": value, "score": round(obs.score, 4)}
     if obs.time_s < at_s:
         entry["observed_at_s"] = round(obs.time_s, 3)
@@ -927,20 +1093,22 @@ def _frame_record(fs: FrameState, catalog: ActionCatalog) -> dict:
 def frame_view(
     log: Iterable[Observation], patches: Iterable[Patch], catalog: ActionCatalog
 ) -> list[dict]:
-    """Per-frame records: what hudini believed at each sampled frame.
+    """Per-frame records: what hudini knew at each sampled frame.
 
-    One dict per sampled frame, for evaluation against frame-keyed
-    ground truth. Each record holds ``frame_index``, ``time_s``, and
-    ``pods``. It also holds ``banner``, ``offscreen``, and
-    ``tool_association`` when they are known. A pod entry holds
-    ``column``, ``role``, ``box``, and one ``{"value", "score"}`` entry
-    per signal: ``status``, ``arm``, ``instrument`` (with ``ocr`` and
-    ``reload_color``), ``pedals`` (with the catalog-derived ``action``),
-    and ``popups``. An entry carries ``observed_at_s`` exactly when its
-    value came from an earlier frame. Fields appear only when they
-    apply. A frame without parsed UI has ``"pods": []``. Scores round to
-    four decimals and times to milliseconds. This is the one place where
-    presentation rounding occurs.
+    The function gives one dict for each sampled frame, for evaluation against
+    frame-keyed ground truth. Each record holds ``frame_index``, ``time_s``,
+    and ``pods``. It also holds ``banner``, ``offscreen``, and
+    ``tool_association`` when they are known.
+
+    A pod entry holds ``column``, ``role``, ``box``, and one ``{"value",
+    "score"}`` entry for each signal. The signals are ``status``, ``arm``,
+    ``instrument`` (with ``ocr`` and ``reload_color``), ``pedals`` (with the
+    catalog-derived ``action``), and ``popups``. An entry has ``observed_at_s``
+    when its value came from an earlier frame.
+
+    Fields are present only when they apply. A frame without parsed UI has
+    ``"pods": []``. Scores are rounded to four decimals, and times to
+    milliseconds.
     """
     corrected = apply_patches(log, patches)
     return [_frame_record(fs, catalog) for fs in iter_frame_states(corrected)]

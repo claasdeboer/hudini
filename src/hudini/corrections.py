@@ -1,10 +1,10 @@
-"""Judges the observation log with correction rules and computes patches for the views.
+"""Examines the log with correction rules and calculates patches for the views.
 
-A rule judges the whole log and never changes it. Each rule computes
-:class:`~hudini.views.Patch` values, and the views apply the patches on
-read. :func:`correct` applies the rules in order, and each rule sees the
-patches of the rules before it. Series rules measure in seconds, never
-in frame counts. This module does not import torch or paddleocr.
+A rule examines the full log and never changes it. Each rule calculates
+:class:`~hudini.views.Patch` values, and the views apply the patches when they
+read the log. :func:`correct` applies the rules in order, and each rule sees
+the patches of the rules before it. Series rules measure in seconds, never in
+frame counts. This module does not import torch or paddleocr.
 """
 
 from collections.abc import Iterable, Iterator
@@ -36,30 +36,33 @@ from hudini.views import (
 
 
 class CorrectionSpec(Protocol):
-    """One correction rule: its fields declare, its one method computes."""
+    """One correction rule.
+
+    Its fields declare its settings, and its one method calculates its patches.
+    """
 
     @property
     def name(self) -> str:
-        """The rule's name, as patches and the header record it."""
+        """The name of the rule, as the patches and the header record it."""
         ...
 
     def patches(self, view: LogView, catalog: Catalog) -> Iterable[Patch]:
-        """The patches this rule emits over the corrected-so-far log."""
+        """The patches that this rule gives for the corrected-so-far log."""
         ...
 
     def settings(self) -> dict[str, CorrectionSetting]:
-        """The rule's header entry: its name plus its declared fields."""
+        """The header entry of the rule: its name and its declared fields."""
         ...
 
 
 def correct(
     log: Iterable[Observation], specs: Iterable[CorrectionSpec], catalog: Catalog
 ) -> list[Patch]:
-    """Run the correction pass: every spec, in the given order, as a fold.
+    """Apply every spec in order and return all their patches.
 
-    Each rule computes over the log with the earlier rules' patches
-    applied, so the gates clear impossible presses before debounce judges
-    what is left.
+    Each rule sees the log with the patches of the earlier rules applied. As a
+    result, the gates clear impossible presses before debounce examines the
+    rest.
     """
     observations = list(log)
     patches: list[Patch] = []
@@ -70,9 +73,10 @@ def correct(
 
 
 def _run_end(times: list[float], stop: int) -> float:
-    """When the run ending before index ``stop`` is over, half-open.
+    """The exclusive end time of the run that ends before index ``stop``.
 
-    The last run has no next sample, so it borrows the preceding spacing.
+    The last run has no next sample, so it uses the spacing of the samples
+    before it.
     """
     if stop < len(times):
         return times[stop]
@@ -83,12 +87,13 @@ def _run_end(times: list[float], stop: int) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Debounce:
-    """Drop runs of a non-neutral value shorter than ``min_duration_s``.
+    """Remove runs of a non-neutral value that are shorter than
+    ``min_duration_s``.
 
-    Runs are consecutive observations of one key whose payload ``field``
-    holds an equal, non-neutral value. A suppressed run reads as neutral:
-    the payload with ``field`` set to ``neutral``, or confirmed absence
-    when ``neutral`` is None.
+    A run is a series of consecutive observations of one key whose payload
+    ``field`` holds an equal, non-neutral value. The patch gives a suppressed
+    run the neutral value. That is the payload with ``field`` set to
+    ``neutral``, or definite absence if ``neutral`` is None.
     """
 
     signal: Signal
@@ -139,13 +144,13 @@ class Debounce:
 
 @dataclass(frozen=True, slots=True)
 class FillGap:
-    """Bridge short neutral gaps between equal neighbors.
+    """Fill short neutral gaps between equal neighbors.
 
-    A gap is a run of observations whose payload ``field`` holds
-    ``neutral`` (confirmed absence counts as neutral). It is bridged only
-    when the values on both sides are equal by ``field`` and the gap is at
-    most ``max_duration_s`` long, never at the start or end of a series.
-    The gap reads as the value before it.
+    A gap is a sequence of observations whose payload ``field`` holds
+    ``neutral``. Definite absence also counts as neutral. The rule fills a gap
+    only if the values on the two sides are equal by ``field`` and the gap is
+    at most ``max_duration_s`` long. The rule never fills a gap at the start or
+    end of a series. The patch gives the gap the value before it.
     """
 
     signal: Signal
@@ -192,13 +197,14 @@ class FillGap:
 
 @dataclass(frozen=True, slots=True)
 class CompleteLayout:
-    """Read an incomplete layout as no UI.
+    """Make the views show an incomplete layout as no UI.
 
-    A layout is complete when every pod has a box and one pod is the
-    camera. Steel shafts and tissue edges in a video without UI make one
-    or two pod boxes per frame, never a complete row. A run of incomplete
-    layouts is kept when complete layouts sit on both sides of it and it
-    is at most ``max_gap_s`` long: real UI drops a pod for a frame or two.
+    A layout is complete when every pod has a box and one pod is the camera. In
+    a video without UI, steel shafts and tissue edges make one or two pod boxes
+    per frame, but never a complete row. The rule keeps a run of incomplete
+    layouts if complete layouts are on the two sides of it and it is at most
+    ``max_gap_s`` long. The layout of a real UI can lose a pod for a frame or
+    two.
     """
 
     max_gap_s: float
@@ -268,10 +274,11 @@ def _release(obs: Observation, by: str) -> Patch:
 
 @dataclass(frozen=True, slots=True)
 class PedalRequiresInstrument:
-    """Drop presses on a pod with no instrument in state.
+    """Remove presses on a pod that has no instrument in the state.
 
-    The instrument carries forward, so no instrument means none has been
-    seen yet, so there is nothing a pedal can actuate.
+    The state carries the instrument forward. Thus, no instrument means that no
+    sensor read an instrument before that time, and a pedal has nothing to
+    operate.
     """
 
     @property
@@ -291,11 +298,11 @@ class PedalRequiresInstrument:
 
 @dataclass(frozen=True, slots=True)
 class PedalRequiresAction:
-    """Drop presses on a pedal whose instrument declares no action for it.
+    """Remove presses on a pedal for which the instrument declares no action.
 
-    Gates only on knowledge: an unknown instrument or missing pedal data
-    gives no opinion. Only a declared empty label set suppresses, and only
-    the offending color.
+    The rule acts only on known facts. An unknown instrument or missing pedal
+    data gives no decision. Only a declared empty label set removes presses,
+    and only for that pedal color.
     """
 
     @property
@@ -323,9 +330,9 @@ class PedalRequiresAction:
 class ArmDigitUnique:
     """Keep an arm digit on at most one pod per frame.
 
-    Arms are uniquely numbered, so two pods claiming one digit is
-    impossible. The higher score keeps the digit; the losers read as
-    confirmed absence and keep their scores.
+    Each arm has a unique number, so two pods with the same digit are not
+    possible. The pod with the highest score keeps the digit. The other pods
+    get definite absence and keep their scores.
     """
 
     @property
@@ -379,14 +386,13 @@ def _seconds(entry: dict[str, CorrectionSetting], key: str) -> float:
 def rules_from_settings(
     settings: Iterable[dict[str, CorrectionSetting]],
 ) -> tuple[CorrectionSpec, ...]:
-    """Rebuild correction rules from their header entries.
+    """Make the correction rules from their header entries.
 
-    The inverse of ``settings()``: a decoded header's ``corrections``
-    list becomes the rule objects that produce it. So a report can apply
-    exactly the rules of the run that wrote the log.
+    This function is the inverse of ``settings()``. As a result, a report can
+    apply exactly the rules of the parse that wrote the log.
 
     Raises:
-        ValueError: an entry names a rule this package does not know.
+        ValueError: an entry names a rule that this package does not know.
         TypeError: a seconds setting is not a number.
     """
     rules: list[CorrectionSpec] = []
@@ -417,5 +423,5 @@ def rules_from_settings(
             rules.append(_GATE_RULES[kind]())
         else:
             valid = sorted(["debounce", "fill", "complete_layout", *_GATE_RULES])
-            raise ValueError(f"unknown correction rule {name!r}; valid kinds: {valid}")
+            raise ValueError(f"unknown correction rule {name!r}. Valid kinds: {valid}")
     return tuple(rules)

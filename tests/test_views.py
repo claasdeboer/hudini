@@ -61,6 +61,8 @@ from hudini.views import (
     ToolAssociationRuns,
     apply_patches,
     encode_runs,
+    fold_runs,
+    fold_text,
     frame_view,
     interval_view,
     iter_frame_states,
@@ -953,3 +955,111 @@ class TestSummaryFooterCodec:
             summary={"not": "a summary shape"},
         )
         assert Summary.from_footer(decode_footer(schema_encode(footer))) is None
+
+
+def _text_run(
+    lane: LaneName, arm: int | None, start_s: float, end_s: float, value: str
+) -> Interval:
+    return Interval(lane=lane, arm=arm, column=arm, start_s=start_s, end_s=end_s, value=value)
+
+
+class TestFoldText:
+    @pytest.mark.parametrize(
+        ("text", "folded"),
+        [
+            ("Instrument tip in cannula.", "instrument tip in cannula"),
+            ("gemäß Schneidefunk- tion", "gemass schneidefunktion"),
+            ("training instrument - - not for human use", "training instrument not for human use"),
+            ("  CUT  ", "cut"),
+        ],
+    )
+    def test_readings_of_one_message_fold_to_one_form(self, text, folded):
+        assert fold_text(text) == folded
+
+
+class TestFoldRuns:
+    def test_spelling_variants_of_a_popup_join_under_the_commonest(self):
+        runs = [
+            _text_run(LaneName.POPUP, 1, 0.0, 1.0, "move grip to match instrument"),
+            _text_run(LaneName.POPUP, 1, 1.2, 2.0, "move grip to match instrument."),
+            _text_run(LaneName.POPUP, 1, 2.5, 3.0, "move grip to match instrument"),
+        ]
+        (joined,) = fold_runs(runs)
+        assert (joined.start_s, joined.end_s) == (0.0, 3.0)
+        assert joined.value == "move grip to match instrument"
+
+    def test_a_stray_leading_character_is_still_the_same_message(self):
+        runs = [
+            _text_run(LaneName.BANNER, None, 0.0, 10.0, "training instrument -- not for human use"),
+            _text_run(
+                LaneName.BANNER, None, 10.5, 20.0, "l training instrument -- not for human use"
+            ),
+            _text_run(
+                LaneName.BANNER, None, 21.0, 30.0, "training instrument -- not for human use"
+            ),
+        ]
+        (joined,) = fold_runs(runs)
+        assert joined.end_s == 30.0
+        assert joined.value == "training instrument -- not for human use"
+
+    def test_a_long_gap_keeps_two_showings_apart(self):
+        runs = [
+            _text_run(LaneName.POPUP, 1, 0.0, 1.0, "ready to fire"),
+            _text_run(LaneName.POPUP, 1, 30.0, 31.0, "ready to fire"),
+        ]
+        assert len(fold_runs(runs)) == 2
+
+    def test_the_same_popup_on_two_arms_stays_two_runs(self):
+        runs = [
+            _text_run(LaneName.POPUP, 1, 0.0, 1.0, "ready to fire"),
+            _text_run(LaneName.POPUP, 2, 0.5, 1.5, "ready to fire"),
+        ]
+        assert len(fold_runs(runs)) == 2
+
+    def test_different_short_texts_do_not_join(self):
+        runs = [
+            _text_run(LaneName.POPUP, 1, 0.0, 1.0, "clamping"),
+            _text_run(LaneName.POPUP, 1, 1.1, 2.0, "clamped"),
+        ]
+        assert len(fold_runs(runs)) == 2
+
+    def test_an_instrument_name_that_drops_out_briefly_is_one_mount(self):
+        runs = [
+            _text_run(LaneName.INSTRUMENT, 4, 0.0, 10.0, "prograsp forceps"),
+            _text_run(LaneName.INSTRUMENT, 4, 11.0, 20.0, "prograsp forceps"),
+            _text_run(LaneName.INSTRUMENT, 4, 40.0, 50.0, "prograsp forceps"),
+        ]
+        first, second = fold_runs(runs)
+        assert (first.start_s, first.end_s) == (0.0, 20.0)
+        assert (second.start_s, second.end_s) == (40.0, 50.0)
+
+    def test_another_instrument_in_between_keeps_the_mounts_apart(self):
+        runs = [
+            _text_run(LaneName.INSTRUMENT, 4, 0.0, 10.0, "prograsp forceps"),
+            _text_run(LaneName.INSTRUMENT, 4, 10.0, 11.0, "cobra grasper"),
+            _text_run(LaneName.INSTRUMENT, 4, 11.0, 20.0, "prograsp forceps"),
+        ]
+        assert [run.value for run in fold_runs(runs)] == [
+            "prograsp forceps",
+            "cobra grasper",
+            "prograsp forceps",
+        ]
+
+    def test_other_lanes_pass_through_and_the_result_is_in_time_order(self):
+        runs = [
+            _text_run(LaneName.PEDAL_BLUE, 1, 5.0, 6.0, "coag"),
+            _text_run(LaneName.PEDAL_BLUE, 1, 6.5, 7.0, "coag"),
+            _text_run(LaneName.STATUS, 1, 0.0, 9.0, "active"),
+        ]
+        folded = fold_runs(runs)
+        assert len(folded) == 3
+        assert [run.start_s for run in folded] == [0.0, 5.0, 6.5]
+
+    def test_the_input_is_not_changed(self):
+        runs = [
+            _text_run(LaneName.POPUP, 1, 0.0, 1.0, "ready to fire"),
+            _text_run(LaneName.POPUP, 1, 1.2, 2.0, "ready to fire."),
+        ]
+        before = list(runs)
+        fold_runs(runs)
+        assert runs == before

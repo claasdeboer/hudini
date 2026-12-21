@@ -1,18 +1,18 @@
 """Reads and writes the log file and its exports.
 
-:func:`load` reads a finished ``.hudini.jsonl.gz`` log or a plain
-``.partial`` one. :class:`LogWriter` appends to the ``.partial`` file
-while a parse is live, flushed per line, so ``tail -f`` works. On a
-clean close it writes the footer, packs the file, and renames it to the
-final name. A file with the final name is always a finished parse.
-:func:`write_frames` writes the per-frame export.
+:func:`load` reads a finished ``.hudini.jsonl.gz`` log or a plain ``.partial``
+log. While a parse is live, :class:`LogWriter` appends to the ``.partial`` file
+and flushes each line, so ``tail -f`` works. On a clean close, the writer
+writes the footer, packs the file, and renames it to the final name. A file
+with the final name is always a finished parse. :func:`write_frames` writes the
+per-frame export.
 
-The finished file is one gzip stream of four members: the header line,
-the body, the appendix line, and the footer line. The first member
-states the compressed lengths of the last two, so a reader reaches the
-tail with two seeks (:func:`tail_lengths`). ``zcat`` and every plain
-gzip reader see the same JSONL document. This module does not import
-torch or paddleocr.
+The finished file is one gzip stream of four members: the header line, the
+body, the appendix line, and the footer line. The first member gives the
+compressed lengths of the last two members. As a result, a reader gets to the
+tail with two seeks (:func:`tail_lengths`). ``zcat`` and every plain gzip
+reader see the same JSONL document. This module does not import torch or
+paddleocr.
 """
 
 import gzip
@@ -56,10 +56,10 @@ TAIL_SUBFIELD_BYTES = 8
 
 
 def _member(payload: bytes, extra: bytes = b"") -> bytes:
-    """One deterministic gzip member holding ``payload``.
+    """One deterministic gzip member that holds ``payload``.
 
-    ``extra`` becomes the member's FEXTRA field. The timestamp is zero,
-    so the same payload always gives the same bytes.
+    ``extra`` becomes the FEXTRA field of the member. The timestamp is zero, so
+    the same payload always gives the same bytes.
     """
     if not extra:
         return gzip.compress(payload, mtime=0)
@@ -82,17 +82,17 @@ def _member(payload: bytes, extra: bytes = b"") -> bytes:
 def pack_log(
     header_line: bytes, body: bytes, appendix_line: bytes | None, footer_line: bytes
 ) -> bytes:
-    """The finished log file's bytes.
+    """The bytes of the finished log file.
 
-    Gzip members in order: the header line, the body, the appendix
-    line when given, the footer line. The header member's extra field
-    carries the compressed lengths of the appendix and footer members
-    for :func:`tail_lengths`. Deterministic: the same input gives the
-    same bytes.
+    The gzip members are, in this order: the header line, the body, the
+    appendix line if the caller gives one, and the footer line. The extra field
+    of the header member holds the compressed lengths of the appendix and
+    footer members for :func:`tail_lengths`. The function is deterministic: the
+    same input gives the same bytes.
 
     Args:
-        body: the body lines as one newline-terminated block, empty for
-            a log without observations.
+        body: the body lines as one newline-terminated block. It is empty for a
+            log without observations.
     """
     appendix_member = b"" if appendix_line is None else _member(appendix_line + b"\n")
     footer_member = _member(footer_line + b"\n")
@@ -110,11 +110,11 @@ def pack_log(
 def tail_lengths(head: bytes) -> tuple[int, int] | None:
     """The compressed lengths of the appendix and footer members.
 
-    Reads the pointer :func:`pack_log` stores in the first member's
-    extra field. ``head`` must hold at least the start of the file.
-    Returns (appendix_length, footer_length) in bytes. The appendix
-    length is 0 for a log without one. Returns None when the file
-    carries no pointer, so the caller must stream the whole file.
+    The function reads the pointer that :func:`pack_log` stores in the extra
+    field of the first member. ``head`` must hold at least the start of the
+    file. It returns (appendix_length, footer_length) in bytes. The appendix
+    length is 0 for a log without an appendix. It returns None if the file has
+    no pointer. In that case, the caller must read the full file as a stream.
     """
     if len(head) < 12 or head[:2] != GZIP_MAGIC or not head[3] & FEXTRA_FLAG:
         return None
@@ -133,8 +133,10 @@ def tail_lengths(head: bytes) -> tuple[int, int] | None:
 
 
 def sha256_of(path: Path) -> str:
-    """Hex SHA-256 of a file's content, as the header's provenance
-    fields record it. Reads in chunks, so any file size is fine."""
+    """The hex SHA-256 of the content of a file.
+
+    The function reads the file in chunks.
+    """
     digest = hashlib.sha256()
     with path.open("rb") as file:
         for chunk in iter(lambda: file.read(HASH_CHUNK_BYTES), b""):
@@ -150,11 +152,9 @@ def write_frames(
 ) -> None:
     """Write the frames export: gzip JSONL, one frame record per line.
 
-    Line 1 is ``{"meta": ...}``, so the file describes itself. The meta
-    block holds the video identity, the version of the package that
-    shaped the records, and the correction settings that were applied.
-    Every other line is one ``frame_view`` record. The export is derived
-    data. A rebuild overwrites it.
+    Line 1 is ``{"meta": ...}``. It holds the video identity, the package
+    version that made the records, and the applied correction settings. Each
+    other line is one ``frame_view`` record.
     """
     meta = {
         "video": {"filename": video.filename, "sha256": video.sha256},
@@ -171,13 +171,13 @@ def write_frames(
 def load(path: Path) -> Log:
     """Read one log file, finished or partial.
 
-    A ``.gz`` path is read as gzip. Any other path, the ``.partial``
-    form, is read as plain text. ``footer`` is None when the file ends
-    without one: a partial parse.
+    The function reads a ``.gz`` path as gzip. It reads all other paths, the
+    ``.partial`` form, as plain text. If the file ends without a footer (a
+    partial parse), ``footer`` is None.
 
     Raises:
-        ValueError: the file is empty, the first line is not a header,
-            or a body line is not an observation.
+        ValueError: the file is empty, the first line is not a header, or a
+            body line is not an observation.
     """
     if path.suffix == FINAL_SUFFIX:
         with gzip.open(path, "rb") as file:
@@ -209,17 +209,18 @@ def _line_mark(line: bytes) -> str | None:
 
 
 class LogWriter:
-    """One run's appender: header, then observations, finalized on close.
+    """The appender of one parse: the header, then the observations, finalized
+    on close.
 
-    Use as a context manager. Entering opens ``<final>.partial`` next to
-    the final path; a clean exit writes the footer computed from what was
-    written, compresses to the final ``.gz`` path, and removes the
-    partial file. An exceptional exit leaves the partial file in place
-    and writes nothing else.
+    The caller uses the writer as a context manager. On entry, the writer opens
+    ``<final>.partial`` next to the final path. A clean exit writes the footer,
+    packs the file to the final ``.gz`` path, and removes the partial file. An
+    exit with an exception keeps the partial file.
 
     Attributes:
-        appendix: the attached appendix, set by ``set_intervals``.
-        footer: the computed footer, set at finalize; None while writing.
+        appendix: the attached appendix, which ``set_intervals`` sets.
+        footer: the calculated footer, which the finalize step sets, or None
+            before that step.
 
     Args:
         path: the final ``....hudini.jsonl.gz`` path.
@@ -261,7 +262,7 @@ class LogWriter:
         self._finalize()
 
     def write_header(self, header: Header) -> None:
-        """Write line 1. Must come before any observation."""
+        """Write line 1. This call must come before all observations."""
         self._append(encode(header))
         self._wrote_header = True
 
@@ -269,7 +270,7 @@ class LogWriter:
         """Append one observation line.
 
         Raises:
-            ValueError: no header has been written yet.
+            ValueError: the writer has no header yet.
         """
         if not self._wrote_header:
             raise ValueError("write the header before any observation")
@@ -280,23 +281,21 @@ class LogWriter:
 
     def _append(self, line: bytes) -> None:
         if self._file is None:
-            raise ValueError("the writer is not open; use it as a context manager")
+            raise ValueError("the writer is not open. Use it as a context manager")
         self._file.write(line + b"\n")
         self._file.flush()
 
     def set_summary(self, version: int, summary: dict) -> None:
-        """Attach the summary the footer embeds.
+        """Attach the summary that the footer embeds, without change.
 
-        Call before the writer closes. The writer stores the plain JSON
-        object as given and never interprets it.
+        The caller must call this method before the writer closes.
         """
         self._summary = (version, summary)
 
     def set_intervals(self, version: int, intervals: list[dict]) -> None:
-        """Attach the intervals the appendix line carries.
+        """Attach the intervals that the appendix line carries, without change.
 
-        Call before the writer closes. The writer stores the plain JSON
-        objects as given and never interprets them.
+        The caller must call this method before the writer closes.
         """
         self.appendix = Appendix(intervals_version=version, intervals=intervals)
 
@@ -316,11 +315,12 @@ class LogWriter:
         return msgspec.structs.replace(footer, summary_version=version, summary=summary)
 
     def _finalize(self) -> None:
-        """Footer, close, pack the members to a sibling, rename over the
-        final path.
+        """Write the footer, pack to a sibling file, and rename that file to
+        the final path.
 
         Raises:
-            ValueError: nothing was written; an empty log cannot be finalized.
+            ValueError: the writer wrote nothing. The writer cannot finalize an
+                empty log.
         """
         if not self._wrote_header:
             raise ValueError("cannot finalize a log without a header")
