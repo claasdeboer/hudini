@@ -1,9 +1,9 @@
 """Reads the container facts and the frames of a video file.
 
-PyAV wheels bundle ffmpeg, so there is no system prerequisite.
-:func:`probe_video` gives the container facts as the header's
-``VideoInfo``. :func:`iter_frames` yields the frames a sampling rate asks
-for and skips the rest before pixel conversion.
+The PyAV wheels contain ffmpeg, so a system install of ffmpeg is not necessary.
+:func:`probe_video` gives the container facts from the header as a
+``VideoInfo``. :func:`iter_frames` gives the frames at the sample rate. It
+skips the other frames before the pixel conversion.
 """
 
 import logging
@@ -29,8 +29,9 @@ class Frame(NamedTuple):
     """One decoded frame.
 
     Attributes:
-        idx: the source frame index, as observations record it.
-        time_s: presentation time in seconds. The first frame is at zero.
+        idx: the index of the frame in the source, as the observations record
+            it.
+        time_s: the presentation time in seconds. The first frame is at zero.
         rgb: the frame as an RGB array with square pixels.
     """
 
@@ -40,8 +41,7 @@ class Frame(NamedTuple):
 
 
 def probe_video(video_path: Path | str) -> VideoInfo:
-    """Container facts of a video. ``sha256`` stays None, because hashing
-    is a separate step.
+    """The container facts of a video.
 
     ``frame_rate`` and ``duration_s`` are None when the container does not
     state them.
@@ -68,19 +68,20 @@ def probe_video(video_path: Path | str) -> VideoInfo:
 def iter_frames(video_path: Path | str, fps: float = 1.0) -> Iterator[Frame]:
     """Yield the frames at ``fps``.
 
-    The loop decodes every frame but converts only the kept frames.
-    Timing is pts-based, so variable-frame-rate sources keep honest
-    timestamps. The first frame at or past each ``1 / fps`` tick is kept,
-    and the achieved rate is ``min(fps, source_fps)``. A frame without a
-    pts falls back to ``index / average_rate``. The first such frame logs
-    a warning. Non-square source pixels are resized so ``rgb`` is square.
+    The loop decodes all frames but converts only the frames that it keeps. The
+    timing comes from the pts, so a source with a variable frame rate keeps
+    correct timestamps. The loop keeps the first frame at or after each ``1 /
+    fps`` tick. The rate that results is ``min(fps, source_fps)``.
+
+    If a frame has no pts, its time is ``index / average_rate``. The first such
+    frame causes a warning. If the source pixels are not square, the loop
+    resizes the frame so that the pixels of ``rgb`` are square.
     """
     with av.open(str(Path(video_path))) as container:
         stream = container.streams.video[0]
         stream.thread_type = "AUTO"  # PyAV defaults to single-threaded decode
-        # AUTO sizes the thread pool to every core of the machine, per
-        # process. Cap it: four threads decode 1080p60 far above any
-        # sampling rate, and parallel parses stop flooding a shared node.
+        # AUTO uses every core. Four threads decode 1080p60 well above any
+        # sampling rate, and parallel parses do not flood a shared node.
         stream.thread_count = min(DECODE_THREADS, len(os.sched_getaffinity(0)))
         fallback_fps = float(stream.average_rate) if stream.average_rate else _FALLBACK_FPS
         aspect = stream.sample_aspect_ratio

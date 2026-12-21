@@ -1,11 +1,11 @@
 """Reads text with PP-OCRv6.
 
-``read`` finds and reads text anywhere in a crop. ``read_line`` reads a
-crop that is already one line of text, without detection. Both return
-one :class:`OCRResult` per image. The models use the transformers engine
-of PaddleOCR, which keeps inference on torch and never imports the
-paddle runtime. Loading is quiet unless the ``hudini`` logger is at
-debug level.
+``read`` finds and reads text in all areas of a crop. ``read_line`` reads a
+crop that contains only one line of text, without detection. Both return one
+:class:`OCRResult` for each image. The models use the transformers engine of
+PaddleOCR. This engine does the inference with torch and never imports the
+paddle runtime. The load is quiet unless the ``hudini`` logger is at debug
+level.
 """
 
 import logging
@@ -27,7 +27,10 @@ PADDLEX_LOGGER_NAME = "paddlex"
 
 
 class ModelSize(StrEnum):
-    """PP-OCRv6 size. Detection and recognition models come as a matched pair."""
+    """The size of PP-OCRv6.
+
+    The detection model and the recognition model come as a pair.
+    """
 
     TINY = "tiny"
     SMALL = "small"
@@ -44,10 +47,10 @@ class ModelSize(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class OCRResult:
-    """One crop's reading: its text as one lowercase line, and a confidence.
+    """The text of one crop as one lowercase line, with a confidence.
 
-    ``text`` is empty when nothing readable was found; ``score`` is then
-    0.0.
+    ``text`` is empty when the OCR finds no text that it can read. ``score`` is
+    then 0.0.
     """
 
     text: str
@@ -55,11 +58,11 @@ class OCRResult:
 
     @classmethod
     def from_lines(cls, lines: Iterable[tuple[str, float]]) -> Self:
-        """Join recognised ``(text, confidence)`` lines into one read.
+        """Join the recognized ``(text, confidence)`` lines into one result.
 
-        Blank lines are dropped. The rest join lowercased, so observation
-        keys stay stable against OCR case flicker. ``score`` is their
-        mean confidence.
+        The method removes blank lines. It joins the other lines in lowercase,
+        so the observation keys stay stable when the OCR changes the case from
+        frame to frame. ``score`` is the mean confidence of these lines.
         """
         words = [(text.strip(), confidence) for text, confidence in lines if text.strip()]
         if not words:
@@ -71,11 +74,11 @@ class OCRResult:
 
 
 def ensure_models(model_size: ModelSize | str) -> list[Path]:
-    """Download the PP-OCRv6 pair of one size when it is absent.
+    """Download the PP-OCRv6 pair of one size if it is not on the disk.
 
-    Resolves through the model store the engine itself uses, so a
-    later engine construction needs no network. Returns the local
-    model paths, detection first.
+    The function uses the model store of the engine, so a later engine does not
+    need the network. It returns the local model paths, with the detection
+    model first.
     """
     size = ModelSize(model_size)
     return [
@@ -88,8 +91,10 @@ class OCREngine:
     """PP-OCRv6 detection and recognition.
 
     Args:
-        model_size: PP-OCRv6 size, as a :class:`ModelSize` or its string value.
-        device: device string PaddleOCR understands, e.g. "gpu" or "cpu".
+        model_size: the PP-OCRv6 size, as a :class:`ModelSize` or its string
+            value.
+        device: a device string that PaddleOCR understands, for example "gpu"
+            or "cpu".
     """
 
     def __init__(
@@ -121,8 +126,8 @@ class OCREngine:
     def read(self, images: list[np.ndarray]) -> list[OCRResult]:
         """Find and read the text in each RGB crop.
 
-        Each crop is detected at its own size; the detector never
-        resamples.
+        The detector reads each crop at its own size. It never resamples a
+        crop.
         """
         results = []
         for image in images:
@@ -140,7 +145,8 @@ class OCREngine:
         return results
 
     def read_line(self, images: list[np.ndarray]) -> list[OCRResult]:
-        """Read RGB crops that are each one line of text, skipping detection."""
+        """Read RGB crops that each contain one line of text, without
+        detection."""
         recognitions = self.text_recognition([to_bgr(image) for image in images])
         return [
             OCRResult.from_lines([(recognition["rec_text"], float(recognition["rec_score"]))])
@@ -149,16 +155,17 @@ class OCREngine:
 
 
 def quiet_paddle() -> None:
-    """Drop paddlex to warnings and hide the transformers weight-loading bars.
+    """Set paddlex to the warning level and hide the weight-loading bars of
+    transformers.
 
-    Must run after paddlex is imported, because its import-time setup
-    forces INFO.
-    The progress-bar switch is global to the transformers library.
+    You must call this function after you import paddlex, because the import
+    sets the level to INFO. The switch for the progress bars is global to
+    transformers.
     """
     logging.getLogger(PADDLEX_LOGGER_NAME).setLevel(logging.WARNING)
     disable_progress_bar()
 
 
 def to_bgr(rgb: np.ndarray) -> np.ndarray:
-    """The BGR copy PaddleOCR expects."""
+    """The BGR copy that PaddleOCR expects."""
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)

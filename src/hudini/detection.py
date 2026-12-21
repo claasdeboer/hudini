@@ -1,10 +1,10 @@
 """Detects boxes with RF-DETR.
 
-:class:`Detector` wraps one trained checkpoint. The checkpoint states its
+:class:`Detector` holds one trained checkpoint. The checkpoint contains its
 model class, its resolution, and its class names, so :func:`load_detector`
-takes only the file. ``rfdetr`` is an optional dependency, the
-``[rfdetr]`` extra. :func:`load_detector` returns None when it is missing.
-This module imports torch only inside its functions.
+takes only the file. ``rfdetr`` is an optional dependency, the ``[rfdetr]``
+extra. If ``rfdetr`` is missing, :func:`load_detector` returns None. This
+module imports torch only inside its functions.
 """
 
 import logging
@@ -29,12 +29,12 @@ RFDETR_POSITION_EMBEDDINGS_KEY = "backbone.0.encoder.encoder.embeddings.position
 
 
 class Detection(NamedTuple):
-    """One detected box, in the input image's pixel space.
+    """One detected box, in the pixel space of the input image.
 
     Attributes:
-        label: the class name, or the class id as a string when the
-            detector has no name for it.
-        score: detector confidence, rounded to four decimals.
+        label: the class name. If the detector has no name for the class, the
+            label is the class id as a string.
+        score: the confidence of the detector, rounded to four decimals.
     """
 
     label: str
@@ -45,9 +45,9 @@ class Detection(NamedTuple):
 class Detector:
     """A trained RF-DETR checkpoint at its training resolution.
 
-    ``detect`` reads any number of images in one call and never pads
-    the batch. With ``batched`` False, the model is called once per
-    image, which matches the compiled model's fixed input shape.
+    ``detect`` reads one or more images in one call and never pads the batch.
+    If ``batched`` is False, the detector calls the model one time for each
+    image. This agrees with the fixed input shape of the compiled model.
     """
 
     def __init__(
@@ -68,7 +68,8 @@ class Detector:
         return tuple(self._class_names[class_id] for class_id in sorted(self._class_names))
 
     def detect(self, images: list[np.ndarray]) -> list[list[Detection]]:
-        """One detection list per RGB image, boxes in image pixels."""
+        """One list of detections for each RGB image, with the boxes in image
+        pixels."""
         if not images:
             return []
         contiguous = [np.ascontiguousarray(image) for image in images]
@@ -102,11 +103,12 @@ class Detector:
 
 
 def _checkpoint_metadata(checkpoint: Path) -> tuple[str, int, dict[int, str]]:
-    """Model class name, training resolution, and class names of a checkpoint.
+    """The model class name, the training resolution, and the class names of a
+    checkpoint.
 
-    The load uses ``mmap=True``, so the weight bytes stay on disk. The
-    resolution comes from the position-embedding token count.
-    ``tokens - 1`` is ``(resolution / patch size) ** 2``.
+    The load uses ``mmap=True``, so the weights stay on the disk. The
+    resolution comes from the count of position embeddings: ``tokens - 1`` is
+    ``(resolution / patch size) ** 2``.
 
     Raises:
         ValueError: the model name is missing or unknown, or the token
@@ -128,18 +130,18 @@ def _checkpoint_metadata(checkpoint: Path) -> tuple[str, int, dict[int, str]]:
 
 
 def _adopt_library_loggers() -> None:
-    """Route the rf-detr loggers through the root logging configuration,
-    and drop them to errors unless hudini logs at debug level.
+    """Route the rf-detr loggers through the root logging configuration.
 
-    The library gives its loggers their own stdout and stderr handlers,
-    pins their level, and stops propagation, so the hudini logging
-    setup cannot see or silence them. Its INFO handler writes to
-    stdout, which would corrupt JSON output. This strips those handlers
-    and restores propagation, so the records flow to the root logger.
-    The NullHandler stays behind, because the library only installs its
-    handlers on a logger that has none. Must run after ``import
-    rfdetr`` and before a model is built: building one logs warnings
-    about the fine-tuned checkpoint that no user can act on.
+    If hudini does not log at debug level, the loggers show only errors. The
+    library gives its loggers their own handlers and level, and it stops the
+    propagation. As a result, the logging configuration of hudini cannot make
+    them quiet. The INFO handler of the library writes to stdout, and this
+    breaks JSON output. A NullHandler stays, because the library installs its
+    handlers only on a logger that has no handlers.
+
+    Call this function after ``import rfdetr`` and before you build a model.
+    The build logs warnings about the fine-tuned checkpoint, and a user
+    cannot act on them.
     """
     level = logging.NOTSET if logger.isEnabledFor(logging.DEBUG) else logging.ERROR
     names = {"rf-detr", "rfdetr"} | {
@@ -154,12 +156,12 @@ def _adopt_library_loggers() -> None:
 
 @contextmanager
 def _quiet_transformers_modeling() -> Iterator[None]:
-    """Drop the transformers model logger to errors, unless hudini logs
-    at debug level.
+    """Make the transformers model logger show only errors.
 
-    Compiling for inference traces the model, and the trace probes the
-    DINOv2 backbone's ``loss_function`` property, which warns about an
-    unset ``loss_type``. The detector never computes a loss.
+    If hudini logs at debug level, the logger does not change. The compile
+    step traces the model. The trace reads the ``loss_function`` property of
+    the DINOv2 backbone, and this property gives a warning about an unset
+    ``loss_type``. The detector never calculates a loss.
     """
     modeling_logger = logging.getLogger("transformers.modeling_utils")
     previous = modeling_logger.level
@@ -172,20 +174,17 @@ def _quiet_transformers_modeling() -> Iterator[None]:
 
 
 def load_detector(checkpoint: Path, *, threshold: float, batched: bool = False) -> Detector | None:
-    """A loaded detector, or None when it cannot load.
+    """A loaded detector, or None if the detector cannot load.
 
-    The checkpoint states its own model class, training resolution, and
-    class names, so loading needs only the file. The result is None
-    when the ``[rfdetr]`` extra is not installed or the checkpoint file
-    is missing. Both causes are logged. With ``batched`` False, the
-    model compiles for single-image calls. The compiled model accepts
-    only that one input shape. With ``batched`` True, the model stays
-    uncompiled and accepts any batch size, because read batches vary
-    and are never padded.
+    If the ``[rfdetr]`` extra is not installed or the checkpoint file is
+    missing, the function gives a warning and returns None. If ``batched`` is
+    False, the model compiles for single images. Then the model accepts only
+    this input shape. If ``batched`` is True, the model stays uncompiled,
+    because the read batches change in size and the detector never pads them.
 
     Raises:
-        ValueError: the checkpoint names an unknown model class or has
-            a non-square token grid.
+        ValueError: the checkpoint names an unknown model class or has a token
+            grid that is not square.
         KeyError: the checkpoint does not have a required rfdetr key.
     """
     if find_spec("rfdetr") is None:

@@ -1,11 +1,11 @@
-"""Finds the UI geometry of one frame from its pixels.
+"""Finds the geometry of the interface in one frame from its pixels.
 
-One Sobel-Y pass over the active region marks the horizontal edge rows.
-The pod walk reads each column from the bottom up and delimits the
-status pod and the popups above it. The banner walk reads the top of the
-region for the system-status banner. :func:`detect_region` finds the
-active region, and :func:`frame_geometry` needs one. All boxes are in
-full-frame pixels.
+One Sobel-Y pass over the active region marks the horizontal edge rows. The pod
+walk reads each column from the bottom up and finds the limits of the status
+pod and of the popups above it. The banner walk reads the top of the region to
+find the system-status banner. :func:`detect_region` finds the active region,
+and :func:`frame_geometry` needs this region. All boxes are in full-frame
+pixels.
 """
 
 from itertools import pairwise
@@ -60,7 +60,7 @@ def _column_bounds(width: int, column_index: int) -> tuple[int, int]:
 
 
 def _edge_magnitude(region_rgb: np.ndarray) -> np.ndarray:
-    """Absolute Sobel-Y magnitude of the full region."""
+    """The absolute Sobel-Y magnitude of the full region."""
     gray = cv2.cvtColor(region_rgb, cv2.COLOR_RGB2GRAY)
     return np.abs(cv2.Sobel(gray, cv2.CV_16S, 0, 1, ksize=3))
 
@@ -68,8 +68,8 @@ def _edge_magnitude(region_rgb: np.ndarray) -> np.ndarray:
 def _merge_rows(rows: list[int], radius: int) -> list[int]:
     """Merge runs of near-adjacent rows into their mean positions.
 
-    A row joins the current run when it is within ``radius`` rows of the
-    run's last member. ``rows`` must be sorted and must not be empty.
+    A row joins the current run when it is not more than ``radius`` rows from
+    the last member of the run. ``rows`` must be sorted and must not be empty.
     """
     merged: list[int] = []
     run = [rows[0]]
@@ -84,11 +84,12 @@ def _merge_rows(rows: list[int], radius: int) -> list[int]:
 
 
 def _edge_rows(magnitude: np.ndarray, first_row: int, last_row: int) -> list[int]:
-    """Rows of an edge map that are almost fully edge, merged, ascending.
+    """The rows of an edge map that are almost fully edge, merged and in
+    ascending order.
 
-    A row qualifies when more than ``MIN_EDGE_COVERAGE`` of its width is
-    edge. Only rows from ``first_row`` through ``last_row`` count.
-    Near-adjacent qualifying rows merge into one position.
+    A row is an edge row when more than ``MIN_EDGE_COVERAGE`` of its width is
+    edge. Only the rows from ``first_row`` through ``last_row`` count.
+    Near-adjacent edge rows merge into one position.
     """
     coverage = (magnitude > MIN_EDGE_MAGNITUDE).sum(axis=1) / magnitude.shape[1]
     qualifying = np.where(coverage > MIN_EDGE_COVERAGE)[0]
@@ -99,10 +100,11 @@ def _edge_rows(magnitude: np.ndarray, first_row: int, last_row: int) -> list[int
 
 
 def _contiguous_prefix(values: list[int], max_gap: int) -> list[int]:
-    """The longest prefix whose consecutive values are at most ``max_gap`` apart.
+    """The longest prefix in which consecutive values are not more than
+    ``max_gap`` apart.
 
-    The direction of the values does not matter, only the size of each
-    gap. ``values`` must not be empty.
+    Only the size of each gap is important, not the direction of the values.
+    ``values`` must not be empty.
     """
     prefix = [values[0]]
     for value in values[1:]:
@@ -113,12 +115,12 @@ def _contiguous_prefix(values: list[int], max_gap: int) -> list[int]:
 
 
 def _pod_borders(magnitude_column: np.ndarray) -> list[int]:
-    """UI borders of one column's edge map, ordered bottom to top.
+    """The borders of the interface in the edge map of one column, from bottom
+    to top.
 
     The search band is the bottom half of the region, without the sliver
-    margin at the bottom edge. The walk starts at the bottommost border.
-    It stops before the first gap that is more than the maximum segment
-    height.
+    margin. The walk starts at the lowest border. It stops before the first gap
+    that is taller than the maximum segment height.
     """
     height = magnitude_column.shape[0]
     max_segment = max(1, round(height * MAX_SEGMENT_HEIGHT_FRAC))
@@ -132,12 +134,12 @@ def _pod_borders(magnitude_column: np.ndarray) -> list[int]:
 
 
 def _banner_bottom(magnitude: np.ndarray) -> int | None:
-    """The banner's bottom edge row, or None when there is no banner.
+    """The bottom edge row of the banner, or None when there is no banner.
 
-    The search band is the top half of the region, without the sliver
-    margin at the top edge. The first border must be no more than one
-    maximum segment height below the top edge. The walk steps down and
-    returns the deepest border it reaches.
+    The search band is the top half of the region, without the sliver margin at
+    the top edge. The first border must be not more than one maximum segment
+    height below the top edge. The walk moves down and returns the lowest
+    border that it gets to.
     """
     height = magnitude.shape[0]
     max_segment = max(1, round(height * MAX_SEGMENT_HEIGHT_FRAC))
@@ -149,7 +151,11 @@ def _banner_bottom(magnitude: np.ndarray) -> int | None:
 
 
 def _camera_column(heights: dict[int, int]) -> int | None:
-    """The column whose pod is meaningfully taller, or None without one."""
+    """The column of the tallest pod, or None if this pod is not tall enough.
+
+    The tallest pod must be at least ``CAMERA_HEIGHT_RATIO`` times the mean
+    height of the other pods.
+    """
     if len(heights) < 2:
         return None
     tallest = max(heights, key=lambda column: heights[column])
@@ -161,12 +167,13 @@ def _camera_column(heights: dict[int, int]) -> int | None:
 
 
 def frame_geometry(rgb: np.ndarray, region: Box) -> FrameGeometry:
-    """The UI geometry of one frame, inside a known active region.
+    """The geometry of the interface in one frame, inside a known active
+    region.
 
-    Every column is listed. A column whose segmentation failed has a
-    None ``box``. All boxes are in full-frame pixels. A frame without
-    any parseable UI gives four boxless pods and no banner. So does a
-    region narrower than :data:`MIN_REGION_WIDTH_FRAC` of the frame.
+    The result lists all columns. If the segmentation of a column fails, the
+    column has a None ``box``. If the frame has no parseable interface, the
+    result is four pods without a box and no banner. The result is the same if
+    the region is narrower than :data:`MIN_REGION_WIDTH_FRAC` of the frame.
     """
     if region.w < rgb.shape[1] * MIN_REGION_WIDTH_FRAC:
         return _no_ui(region)
@@ -218,14 +225,14 @@ def frame_geometry(rgb: np.ndarray, region: Box) -> FrameGeometry:
 
 
 def layout_complete(geometry: FrameGeometry) -> bool:
-    """Whether every pod has a box and one of them is the camera pod."""
+    """Whether all pods have a box and one of them is the camera pod."""
     return all(pod.box is not None for pod in geometry.pods) and any(
         pod.role is Role.CAMERA for pod in geometry.pods
     )
 
 
 def _no_ui(region: Box) -> FrameGeometry:
-    """Four boxless pods and no banner."""
+    """Four pods without a box, and no banner."""
     pods = tuple(
         PodGeometry(column=column, role=Role.INSTRUMENT, box=None, popups=())
         for column in range(1, 5)

@@ -1,9 +1,10 @@
-"""Classifies pod areas by color fractions in HSV space, with no learned weights.
+"""Classifies areas of a pod by color fractions in HSV space, without learned
+weights.
 
-Pedal presses, instrument-pod status, and the camera laser readout come
-from color fractions over fixed areas of the status pod. The geometry
-constants are ratios of the reference pod (314x50 px), so any resolution
-works. This module does not import torch or paddleocr.
+The pedal presses, the instrument-pod status, and the camera laser readout come
+from color fractions over fixed areas of the status pod. The geometry constants
+are ratios of the reference pod (314x50 px), so the module works at all
+resolutions. This module does not import torch or paddleocr.
 """
 
 from typing import NamedTuple
@@ -27,10 +28,10 @@ PEDAL_YELLOW_S_MIN = 120
 PEDAL_YELLOW_V_MIN = 120
 PEDAL_BLUE_H_RANGE = (95, 115)
 PEDAL_BLUE_S_MIN = 120
-# The active-pod overlay bleeds a dim blue (V around 70) into the cell;
-# a real press is far brighter (V around 154).
+# The active-pod overlay bleeds a dim blue (V around 70) into the cell.
+# A real press is far brighter (V around 154).
 PEDAL_BLUE_V_MIN = 80
-# A pressed yellow cell fills above 0.2; compression bleed on the label
+# A pressed yellow cell fills above 0.2. Compression bleed on the label
 # text stays below 0.11. Blue needs a majority fill.
 PEDAL_YELLOW_THRESHOLD = 0.15
 PEDAL_BLUE_THRESHOLD = 0.50
@@ -40,7 +41,7 @@ PEDAL_BLUE_THRESHOLD = 0.50
 ARM_SQUARE_WIDTH_FRAC = 0.166
 TEAL_H_RANGE = (85, 115)
 TEAL_S_MIN = 100
-# Active pods fill the square with teal well above this; overlay bleed on
+# Active pods fill the square with teal well above this. Overlay bleed on
 # some recordings pulls a few down to just above it.
 TEAL_THRESHOLD = 0.35
 WARNING_H_RANGE = (15, 35)
@@ -51,20 +52,21 @@ WARNING_V_MIN = 80
 WARNING_THRESHOLD = 0.17
 
 # The laser readout: the top-right corner of the camera pod. ON renders
-# saturated green; high S excludes firefly scene-bleed behind the text.
+# saturated green.
 LASER_RIGHT_FRAC = 0.25
 LASER_TOP_FRAC = 0.25
 LASER_H_RANGE = (50, 75)
 LASER_S_MIN = 200
 LASER_V_MIN = 150
 # The readout is a few saturated green pixels, so a tiny fraction is ON.
-# The rule can still fire on the one frame of a firefly transition, where
-# the scene bleeds green behind the text.
+# High S excludes most firefly scene-bleed behind the text, but the rule
+# can still fire on the one frame of a firefly transition.
 LASER_ON_THRESHOLD = 0.001
 
 
 class PressRead(NamedTuple):
-    """One pedal's verdict: pressed or not, with the color fraction."""
+    """The verdict for one pedal: pressed or not pressed, with the color
+    fraction."""
 
     pressed: bool
     score: float
@@ -97,7 +99,7 @@ def _color_fraction(
 
 
 def classify_pedals(pod_rgb: np.ndarray) -> dict[PedalColor, PressRead]:
-    """Both pedals' press verdicts for one status-pod crop."""
+    """The press verdicts of the two pedals for one crop of the status pod."""
     height, width = pod_rgb.shape[:2]
     hsv = cv2.cvtColor(pod_rgb, cv2.COLOR_RGB2HSV)
     upper, lower = _action_boxes(height, width)
@@ -122,11 +124,14 @@ def classify_pedals(pod_rgb: np.ndarray) -> dict[PedalColor, PressRead]:
 
 
 def crop_pedal_action_label(pod_rgb: np.ndarray, color: PedalColor) -> np.ndarray:
-    """The action-label cell of one pedal. Empty when the pod is too small.
+    """The action-label cell of one pedal.
 
-    The label tracks the press (force bipolar reads GRIP idle and STRONG
-    held). Cropping is split from reading so a whole batch of cells goes
-    to the recognizer in one call.
+    The cell is empty when the pod is too small.
+
+    The label can change with the press. For example, force bipolar shows GRIP
+    when the pedal is idle and STRONG when the pedal is held. This function
+    only crops the cell and does not read it. Thus a batch of cells goes to the
+    recognizer in one call.
     """
     height, width = pod_rgb.shape[:2]
     upper, lower = _action_boxes(height, width)
@@ -135,7 +140,7 @@ def crop_pedal_action_label(pod_rgb: np.ndarray, color: PedalColor) -> np.ndarra
 
 
 def _arm_square_fractions(pod_rgb: np.ndarray) -> tuple[float, float]:
-    """(teal, warning-yellow) fractions over the arm square."""
+    """The (teal, warning-yellow) fractions over the arm square."""
     width = pod_rgb.shape[1]
     square = pod_rgb[:, : int(width * ARM_SQUARE_WIDTH_FRAC)]
     hsv = cv2.cvtColor(square, cv2.COLOR_RGB2HSV)
@@ -164,8 +169,8 @@ def classify_instrument_status(pod_rgb: np.ndarray) -> tuple[Status, float]:
 def classify_laser(pod_rgb: np.ndarray) -> tuple[bool, float]:
     """Whether the laser readout shows ON, with the green fraction.
 
-    Reads the top-right corner of the crop. Meaningful only on the
-    camera pod.
+    The function reads the top-right corner of the crop. The result has a
+    meaning only for the camera pod.
     """
     height, width = pod_rgb.shape[:2]
     corner = pod_rgb[: round(height * LASER_TOP_FRAC), round(width * (1 - LASER_RIGHT_FRAC)) :]
@@ -178,11 +183,9 @@ def classify_laser(pod_rgb: np.ndarray) -> tuple[bool, float]:
 
 
 def warning_score(pod_rgb: np.ndarray) -> float | None:
-    """The warning fraction when the warning rule fires, else None.
+    """The warning fraction if the crop meets the warning rule, otherwise None.
 
-    The camera pod renders warning the same yellow way as instrument
-    pods, and its binary CNN cannot say "warning", so the caller applies
-    this rule first.
+    The camera pod shows a warning in the same yellow as the instrument pods.
     """
     _, warning = _arm_square_fractions(pod_rgb)
     if warning >= WARNING_THRESHOLD:
