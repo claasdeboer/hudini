@@ -123,12 +123,14 @@ def time_argument(text: str) -> float:
 def configure_logging(verbose: bool, quiet: bool) -> None:
     """Configure the root logger, and suppress the warnings stream.
 
+    By default, the logger shows warnings and errors. ``verbose`` adds the
+    progress messages and the debug details. ``quiet`` shows only errors.
     If ``verbose`` is false, the function suppresses library warnings
     (``warnings.warn``). It also suppresses the INFO line of httpx for each
     request that huggingface_hub sends. This has no effect on other log
     records.
     """
-    level = logging.DEBUG if verbose else logging.WARNING if quiet else logging.INFO
+    level = logging.DEBUG if verbose else logging.ERROR if quiet else logging.WARNING
     logging.basicConfig(
         stream=sys.stderr, level=level, format="%(levelname)s %(name)s: %(message)s"
     )
@@ -654,8 +656,10 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parse.add_argument("--locale", default="en")
     parse.add_argument("--detector-threshold", type=float, default=0.5)
     parse.add_argument("--batch-size", type=int, default=1)
-    parse.add_argument("-v", "--verbose", action="store_true")
-    parse.add_argument("-q", "--quiet", action="store_true")
+    parse.add_argument(
+        "-v", "--verbose", action="store_true", help="also show progress messages and details"
+    )
+    parse.add_argument("-q", "--quiet", action="store_true", help="show only errors")
     parse.set_defaults(handler=parse_command)
 
     frame = commands.add_parser("frame", help="parse one image, JSON to stdout")
@@ -667,8 +671,10 @@ def build_argument_parser() -> argparse.ArgumentParser:
     frame.add_argument("--ocr-model-size", default="tiny", choices=["tiny", "small", "medium"])
     frame.add_argument("--locale", default="en")
     frame.add_argument("--detector-threshold", type=float, default=0.5)
-    frame.add_argument("-v", "--verbose", action="store_true")
-    frame.add_argument("-q", "--quiet", action="store_true")
+    frame.add_argument(
+        "-v", "--verbose", action="store_true", help="also show progress messages and details"
+    )
+    frame.add_argument("-q", "--quiet", action="store_true", help="show only errors")
     frame.set_defaults(handler=frame_command)
 
     screen = commands.add_parser(
@@ -686,8 +692,10 @@ def build_argument_parser() -> argparse.ArgumentParser:
     screen.add_argument(
         "--show-text", action="store_true", help="also print the raw matched text (contains PII)"
     )
-    screen.add_argument("-v", "--verbose", action="store_true")
-    screen.add_argument("-q", "--quiet", action="store_true")
+    screen.add_argument(
+        "-v", "--verbose", action="store_true", help="also show progress messages and details"
+    )
+    screen.add_argument("-q", "--quiet", action="store_true", help="show only errors")
     screen.set_defaults(handler=screen_command)
 
     timeline = commands.add_parser("timeline", help="build the timeline page from a stored log")
