@@ -329,6 +329,13 @@ def _weak_match(text: str, template: PopupTemplate) -> bool:
     return fuzz.partial_ratio(template.tail, normalized) >= NEIGHBOUR_THRESHOLD
 
 
+def _messages(obs: Observation) -> tuple[PopupMessage, ...]:
+    """The messages of a popup observation."""
+    if not isinstance(obs.value, PopupStack):
+        raise TypeError(f"not a popup observation: {obs.signal}")
+    return obs.value.messages
+
+
 def _matched_messages(
     log: Iterable[Observation], templates: tuple[PopupTemplate, ...]
 ) -> list[tuple[Observation, list[PopupTemplate | None]]]:
@@ -367,7 +374,7 @@ def _matched_messages(
         # Where each text of the column is read, as positions in it.
         read_at: dict[str, set[int]] = {}
         for position, index in enumerate(indices):
-            for message in marked[index][0].value.messages:
+            for message in _messages(marked[index][0]):
                 read_at.setdefault(message.text, set()).add(position)
         beside = {
             position + step
@@ -389,10 +396,10 @@ def _matched_messages(
                 if abs(neighbour.time_s - obs.time_s) > NEIGHBOUR_S:
                     continue
                 changed = False
-                for at, message in enumerate(neighbour.value.messages):
+                for at, message in enumerate(_messages(neighbour)):
                     if neighbour_found[at] is not None:
                         continue
-                    for template, source in zip(found, obs.value.messages, strict=True):
+                    for template, source in zip(found, _messages(obs), strict=True):
                         if (
                             template is None
                             or _overlap(message.box, source.box) < NEIGHBOUR_OVERLAP
@@ -428,7 +435,7 @@ def mask_patches(log: Iterable[Observation], templates: tuple[PopupTemplate, ...
             message
             if template is None
             else PopupMessage(text=f"{MASK_PREFIX}{template.id}", box=message.box)
-            for message, template in zip(obs.value.messages, found, strict=True)
+            for message, template in zip(_messages(obs), found, strict=True)
         )
         patches.append(
             Patch(

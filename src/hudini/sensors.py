@@ -254,7 +254,7 @@ class LayoutSensor:
     re-detect. An absent result means the frame parsed no UI.
     """
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.LAYOUT,
         payload=FrameGeometry,
         rate=1.0,
@@ -291,7 +291,7 @@ class LayoutSensor:
 class StatusSensor:
     """Active / inactive / warning per pod."""
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.STATUS,
         payload=PodStatus,
         rate=1.0,
@@ -348,7 +348,7 @@ class StatusSensor:
 class ArmSensor:
     """The arm digit 1-4 in a pod's left circle, camera pods included."""
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.ARM,
         payload=ArmDigit,
         rate=1.0,
@@ -391,7 +391,7 @@ class InstrumentSensor:
     holds.
     """
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.INSTRUMENT,
         payload=Instrument,
         rate=1.0,
@@ -458,7 +458,7 @@ class InstrumentSensor:
 class PedalsSensor:
     """Whether each pedal cell is pressed, from the HSV rule."""
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.PEDALS,
         payload=Press,
         rate=10.0,
@@ -499,7 +499,7 @@ class PedalLabelSensor:
     """The action label of a pressed pedal, read only when the catalog
     cannot name the action itself."""
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.PEDAL_LABEL,
         payload=PedalLabel,
         rate=10.0,
@@ -563,7 +563,7 @@ class PedalLabelSensor:
 class LaserSensor:
     """Whether the camera pod's laser readout shows ON, from the HSV rule."""
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.LASER,
         payload=Laser,
         rate=10.0,
@@ -599,7 +599,7 @@ class PopupsSensor:
     valid reading, so a column without segments still reports.
     """
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.POPUPS,
         payload=PopupStack,
         rate=1.0,
@@ -648,7 +648,7 @@ class BannerSensor:
     read confirms the absence.
     """
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.BANNER,
         payload=Banner,
         rate=1.0,
@@ -739,7 +739,7 @@ class OffscreenSensor:
     pixels through the crop's own box.
     """
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.OFFSCREEN,
         payload=OffscreenBars,
         rate=5.0,
@@ -811,7 +811,7 @@ class OffscreenSensor:
 class ToolAssociationSensor:
     """Per-arm association badges, found on the whole active region."""
 
-    spec = SensorSpec(
+    spec: ClassVar[SensorSpec] = SensorSpec(
         name=Signal.TOOL_ASSOCIATION,
         payload=ToolBadges,
         rate=5.0,
