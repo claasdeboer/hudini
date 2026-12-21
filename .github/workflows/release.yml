@@ -10,9 +10,13 @@ jobs:
     environment: pypi
     permissions:
       id-token: write
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv build
       - run: uv publish
+      - name: GitHub release
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "hudini ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
