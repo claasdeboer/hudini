@@ -3,6 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/hudini?color=2a78d6)](https://pypi.org/project/hudini/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-2a78d6)](https://github.com/claasdeboer/hudini/blob/main/LICENSE)
 [![Checkpoints](https://img.shields.io/badge/%F0%9F%A4%97%20checkpoints-nct--tso%2Fhudini-ffd21e)](https://huggingface.co/nct-tso/hudini)
+[![arXiv](https://img.shields.io/badge/arXiv-2612.30969-b31b1b)](https://arxiv.org/abs/2612.30969)
 [![Annotations](https://img.shields.io/badge/%F0%9F%A4%97%20annotations-nct--tso%2Fhudini--annotations-ffd21e)](https://huggingface.co/datasets/nct-tso/hudini-annotations)
 
 A UI/HUD parser for the da Vinci Xi.
@@ -244,8 +245,22 @@ uv run ty check src/hudini/
 
 ## Citation
 
-hudini is accepted at AE-CAI @ MICCAI 2026. The BibTeX entry will
-follow when it is available.
+hudini is accepted at AE-CAI @ MICCAI 2026 and will appear in Healthcare
+Technology Letters. Until then, please cite the
+[preprint](https://arxiv.org/abs/2612.30969):
+
+```bibtex
+@misc{deboer2026hudini,
+      title={hudini: Recovering da Vinci Xi System State from the Heads-Up Display in Surgical Video},
+      author={Claas de Boer and Gregor Just and Alexander C. Jenke and Simon L. Crämer and Johanna Brandenburg and Antonia Kraneis and André Schulze and Rosa Klotz and Martin Wagner and Sebastian Bodenstedt and Stefanie Speidel},
+      year={2026},
+      eprint={2612.30969},
+      archivePrefix={arXiv},
+      primaryClass={cs.CV},
+      url={https://arxiv.org/abs/2612.30969},
+      note={To appear in Healthcare Technology Letters},
+}
+```
 
 The interface annotations for DSAD, hSDB-instrument, and SurgVU are in
 [nct-tso/hudini-annotations](https://huggingface.co/datasets/nct-tso/hudini-annotations).
