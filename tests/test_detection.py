@@ -147,6 +147,46 @@ class TestLoadDetector:
         model_class.assert_called_once_with(pretrain_weights=str(checkpoint), resolution=704)
         assert isinstance(detector, Detector)
 
+    def test_uses_the_predictor_that_inference_returns(self, make_checkpoint):
+        # rfdetr 1.13 and later: inference() returns a compiled predictor and
+        # does not change the model.
+        image = np.zeros((8, 8, 3), dtype=np.uint8)
+        with patch("rfdetr.RFDETRNano") as model_class:
+            model = model_class.return_value
+            model.inference.return_value.predict.return_value = raw_detections([])
+            detector = load_detector(make_checkpoint(), threshold=0.5)
+            detector.detect([image])
+        model.inference.return_value.predict.assert_called_once()
+        model.predict.assert_not_called()
+
+    def test_keeps_the_model_when_inference_compiles_in_place(self, make_checkpoint):
+        # Older rfdetr: inference() compiles the model itself and returns None.
+        image = np.zeros((8, 8, 3), dtype=np.uint8)
+        with patch("rfdetr.RFDETRNano") as model_class:
+            model = model_class.return_value
+            model.inference.return_value = None
+            model.predict.return_value = raw_detections([])
+            detector = load_detector(make_checkpoint(), threshold=0.5)
+            detector.detect([image])
+        model.predict.assert_called_once()
+
+    def test_a_failed_compile_keeps_the_model_without_a_warning(self, make_checkpoint, caplog):
+        image = np.zeros((8, 8, 3), dtype=np.uint8)
+        with patch("rfdetr.RFDETRNano") as model_class, caplog.at_level(logging.DEBUG):
+            model = model_class.return_value
+            model.inference.side_effect = AttributeError("module 'torch.jit' has no attribute")
+            model.predict.return_value = raw_detections([])
+            detector = load_detector(make_checkpoint(), threshold=0.5)
+            detector.detect([image])
+        model.predict.assert_called_once()
+        records = [r for r in caplog.records if "compilation" in r.getMessage()]
+        assert [r.levelno for r in records] == [logging.DEBUG]
+
+    def test_a_batched_detector_is_not_compiled(self, make_checkpoint):
+        with patch("rfdetr.RFDETRNano") as model_class:
+            load_detector(make_checkpoint(), threshold=0.5, batched=True)
+        model_class.return_value.inference.assert_not_called()
+
     def test_a_malformed_checkpoint_raises(self, make_checkpoint):
         with pytest.raises(ValueError, match="known rfdetr class"):
             load_detector(make_checkpoint(model_name="ResNet50"), threshold=0.5)
