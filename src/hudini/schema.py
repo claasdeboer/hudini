@@ -1,11 +1,11 @@
-"""Defines the line types of hudini log format 1 and their encoder and decoders.
+"""Defines the line types of hudini log format 1, with their encoder and
+decoders.
 
-A log file has one JSON line per entry: a :class:`Header`,
-:class:`Observation` lines, an optional :class:`Appendix`, and a
-:class:`Footer`. This module owns every wire type, the encoder, the
-decoders, and the generated JSON Schema. ``python -m hudini.schema``
-prints the schema. All boxes are in full-frame pixels. This module does
-not import torch or paddleocr.
+A log file has one JSON line per entry: a :class:`Header`, :class:`Observation`
+lines, an optional :class:`Appendix`, and a :class:`Footer`. This module
+contains every wire type, the encoder, the decoders, and the generated JSON
+Schema. ``python -m hudini.schema`` prints the schema. All boxes are in
+full-frame pixels. This module does not import torch or paddleocr.
 """
 
 import json
@@ -22,7 +22,8 @@ FOOTER_MARK = "footer"
 
 
 class Signal(StrEnum):
-    """The signal names: registry keys, spec names, and wire values."""
+    """The signal names, which are also the registry keys, the spec names, and
+    the wire values."""
 
     LAYOUT = "layout"
     STATUS = "status"
@@ -67,14 +68,14 @@ class Status(StrEnum):
 
 
 class OffscreenBarStatus(StrEnum):
-    """What an off-screen indicator bar shows. Bars cannot warn."""
+    """What an off-screen indicator bar shows. A bar cannot show a warning."""
 
     ACTIVE = "active"
     INACTIVE = "inactive"
 
 
 class OCRWindow(StrEnum):
-    """Which status-pod crop won an instrument read."""
+    """The status-pod crop that won an instrument read."""
 
     WIDE = "wide"
     NARROW = "narrow"
@@ -90,13 +91,13 @@ class Box(msgspec.Struct, frozen=True):
 
 
 class PodGeometry(msgspec.Struct, frozen=True, omit_defaults=True):
-    """One pod column's geometry.
+    """The geometry of one pod column.
 
     Attributes:
-        column: 1-4, left to right.
+        column: 1-4, from left to right.
         role: what the column controls.
-        box: the status pod, or None when its segmentation failed.
-        popups: the popup segment boxes, bottom-up from the pod.
+        box: the status pod, or None if the segmentation of the pod failed.
+        popups: the boxes of the popup segments, from the pod upward.
     """
 
     column: int
@@ -106,12 +107,14 @@ class PodGeometry(msgspec.Struct, frozen=True, omit_defaults=True):
 
 
 class FrameGeometry(msgspec.Struct, frozen=True, tag="geometry", omit_defaults=True):
-    """Everything one frame's pixels say about UI geometry. Holds no pixels.
+    """All the UI geometry that the pixels of one frame give.
+
+    It holds no pixels.
 
     Attributes:
         region: the active (non-letterboxed) area.
-        pods: one entry per column.
-        banner: the system-status strip, when present.
+        pods: one entry for each column.
+        banner: the system-status strip, if the frame has one.
     """
 
     region: Box
@@ -120,7 +123,7 @@ class FrameGeometry(msgspec.Struct, frozen=True, tag="geometry", omit_defaults=T
 
     @property
     def popup_counts(self) -> tuple[int, ...]:
-        """Each column's popup count, in pod order."""
+        """The popup count of each column, in pod order."""
         return tuple(len(pod.popups) for pod in self.pods)
 
 
@@ -131,20 +134,22 @@ class PodStatus(msgspec.Struct, frozen=True, tag="status"):
 
 
 class ArmDigit(msgspec.Struct, frozen=True, tag="digit"):
-    """The arm number 1-4 read from a pod's digit circle."""
+    """The arm number 1-4 that a sensor reads from the digit circle of a
+    pod."""
 
     digit: int
 
 
 class Instrument(msgspec.Struct, frozen=True, tag="instrument", omit_defaults=True):
-    """A catalog-matched instrument read.
+    """An instrument read that matches a catalog entry.
 
     Attributes:
-        name: the catalog display name in the run's locale.
+        name: the catalog display name in the locale of the parse.
         match: the catalog match ratio, 0-100.
-        raw: the OCR text the match was made from.
-        window: which pod crop won the read.
-        reload_color: canonical stapler reload color, when that alias matched.
+        raw: the OCR text that the match used.
+        window: the pod crop that won the read.
+        reload_color: the canonical stapler reload color, if that alias
+            matched.
     """
 
     name: str
@@ -161,32 +166,38 @@ class Press(msgspec.Struct, frozen=True, tag="press"):
 
 
 class PedalLabel(msgspec.Struct, frozen=True, tag="label"):
-    """The action label text read from a pressed pedal cell."""
+    """The action label text that a sensor reads from a pressed pedal cell."""
 
     text: str
 
 
 class Laser(msgspec.Struct, frozen=True, tag="laser"):
-    """Whether the camera pod's laser readout shows ON."""
+    """Whether the laser readout of the camera pod shows ON."""
 
     on: bool
 
 
 class PopupMessage(msgspec.Struct, frozen=True):
-    """One popup message and the segment box it was read from."""
+    """One popup message and the segment box that the sensor read it from."""
 
     text: str
     box: Box
 
 
 class PopupStack(msgspec.Struct, frozen=True, tag="popups", omit_defaults=True):
-    """A column's popup messages, bottom-up. An empty stack is a valid reading."""
+    """The popup messages of a column, from the bottom up.
+
+    An empty stack is a valid reading.
+    """
 
     messages: tuple[PopupMessage, ...] = ()
 
     @property
     def texts(self) -> tuple[str, ...]:
-        """The message texts in stack order: the stack's identity without boxes."""
+        """The message texts in stack order.
+
+        These texts are the identity of the stack, without boxes.
+        """
         return tuple(message.text for message in self.messages)
 
 
@@ -197,13 +208,14 @@ class Banner(msgspec.Struct, frozen=True, tag="banner"):
 
 
 class OffscreenBar(msgspec.Struct, frozen=True, omit_defaults=True):
-    """One detected off-screen indicator bar.
+    """One off-screen indicator bar that the detector found.
 
     Attributes:
-        score: detector confidence, 0-1.
+        score: the detector confidence, 0-1.
         box: the bar.
-        status: what the bar shows, or None when the detector class is unknown.
-        arm: the arm number read off the bar's ends, or None on abstain.
+        status: what the bar shows, or None if the detector class is unknown.
+        arm: the arm number on the ends of the bar, or None if the sensor gives
+            no number.
     """
 
     score: float
@@ -213,18 +225,18 @@ class OffscreenBar(msgspec.Struct, frozen=True, omit_defaults=True):
 
 
 class OffscreenBars(msgspec.Struct, frozen=True, tag="offscreen", omit_defaults=True):
-    """All off-screen indicator bars found on one frame."""
+    """All off-screen indicator bars on one frame."""
 
     bars: tuple[OffscreenBar, ...] = ()
 
 
 class ToolBadge(msgspec.Struct, frozen=True, omit_defaults=True):
-    """One detected tool-association badge.
+    """One tool-association badge that the detector found.
 
     Attributes:
-        score: detector confidence, 0-1.
+        score: the detector confidence, 0-1.
         box: the badge.
-        arm: the arm number of the badge class, or None when unreadable.
+        arm: the arm number of the badge class, or None if it is not readable.
     """
 
     score: float
@@ -233,7 +245,7 @@ class ToolBadge(msgspec.Struct, frozen=True, omit_defaults=True):
 
 
 class ToolBadges(msgspec.Struct, frozen=True, tag="badges", omit_defaults=True):
-    """All tool-association badges found on one frame."""
+    """All tool-association badges on one frame."""
 
     badges: tuple[ToolBadge, ...] = ()
 
@@ -258,18 +270,18 @@ class Observation(
     frozen=True,
     rename={"time_s": "t", "frame": "f", "signal": "s", "key": "k", "value": "v", "score": "c"},
 ):
-    """One fact one sensor read at one time.
+    """One fact that one sensor read at one time.
 
-    ``value`` carries the three-way contract: a payload updates the key, None
-    is confirmed absence and clears the key, and no observation at all means
-    the sensor could not tell.
+    ``value`` carries the three-way contract. A payload updates the key. None
+    is definite absence and clears the key. No observation at all means that
+    the sensor had no answer.
 
     Attributes:
-        time_s: presentation time in seconds.
-        frame: source frame index.
-        key: sensor-private identity, e.g. ``(column,)`` or ``(column, color)``;
-            empty for a frame-level signal.
-        score: confidence in the value, 0-1.
+        time_s: the presentation time in seconds.
+        frame: the index of the source frame.
+        key: the sensor-private identity, for example ``(column,)`` or
+            ``(column, color)``. It is empty for a frame-level signal.
+        score: the confidence in the value, 0-1.
     """
 
     time_s: float
@@ -281,13 +293,16 @@ class Observation(
 
 
 class VideoInfo(msgspec.Struct, frozen=True, omit_defaults=True):
-    """Container facts of the input video. Names follow ffprobe where common.
+    """The container facts of the input video.
+
+    Where possible, the names are the ffprobe names.
 
     Attributes:
-        sha256: input file hash, or None when hashing was skipped.
-        frame_rate: average rate in frames per second, when the container
-            states one.
-        duration_s: duration in seconds, when the container states one.
+        sha256: the hash of the input file, or None if the parse did not
+            calculate a hash.
+        frame_rate: the average rate in frames per second, if the container
+            gives one.
+        duration_s: the duration in seconds, if the container gives one.
     """
 
     filename: str
@@ -300,10 +315,11 @@ class VideoInfo(msgspec.Struct, frozen=True, omit_defaults=True):
 
 
 class ModelInfo(msgspec.Struct, frozen=True, omit_defaults=True):
-    """Provenance of one checkpoint.
+    """The provenance of one checkpoint.
 
     Attributes:
-        threshold: the run's confidence floor, for detector checkpoints.
+        threshold: the minimum confidence of the parse, for detector
+            checkpoints.
     """
 
     file: str
@@ -312,7 +328,7 @@ class ModelInfo(msgspec.Struct, frozen=True, omit_defaults=True):
 
 
 class EngineInfo(msgspec.Struct, frozen=True, omit_defaults=True):
-    """One shared engine and the signals that read through it."""
+    """One shared engine and the signals that use it to read."""
 
     used_by: tuple[Signal, ...]
     model: str | None = None
@@ -323,21 +339,21 @@ CorrectionSetting = str | float | int | bool | tuple[str, ...] | None
 
 
 class Header(msgspec.Struct, frozen=True, tag_field="hudini", tag=HEADER_MARK, omit_defaults=True):
-    """First line of a log.
+    """The first line of a log.
 
-    The line starts with ``"hudini": "header"``: the key is the file's
-    magic, the value names the line kind.
+    The line starts with ``"hudini": "header"``. The key is the magic of the
+    file. The value names the line kind.
 
     Attributes:
-        log_version: the log format version.
-        version: the hudini package version that wrote the log.
-        created_at: ISO timestamp of the parse start.
-        requested: the signal tokens the user asked for.
-        signals: the signals that ran, after dependency expansion.
-        rates: the configured rate per signal, in frames per second.
-        corrections: each declared correction's fields, name included.
-            Informative defaults of ``version``; settings given at read
-            time win.
+        log_version: the version of the log format.
+        version: the version of the hudini package that wrote the log.
+        created_at: the ISO timestamp of the start of the parse.
+        requested: the signal tokens that the user asked for.
+        signals: the signals of the parse, after dependency expansion.
+        rates: the configured rate for each signal, in frames per second.
+        corrections: the fields of each declared correction, with its name.
+            These are the informative defaults of ``version``. Settings that a
+            reader gives at read time have priority.
     """
 
     log_version: int
@@ -357,17 +373,17 @@ class Header(msgspec.Struct, frozen=True, tag_field="hudini", tag=HEADER_MARK, o
 class Appendix(
     msgspec.Struct, frozen=True, tag_field="hudini", tag=APPENDIX_MARK, omit_defaults=True
 ):
-    """Second-to-last line of a finished log: cached derived views.
+    """The second-to-last line of a finished log: cached derived views.
 
-    The line starts with ``"hudini": "appendix"``. Supplementary
-    material, like a document appendix: derived from the body,
-    skippable without losing the record. A reader uses the intervals
-    only when ``intervals_version`` matches the version it knows, and
-    derives from the body otherwise. The content must equal a
-    recomputation from the body under the header's correction rules.
+    The line starts with ``"hudini": "appendix"``. Its content comes from the
+    body, and a reader can skip it without loss of the record. A reader uses
+    the intervals only if ``intervals_version`` matches the version that the
+    reader knows. Otherwise, the reader derives the intervals from the body.
+    The content must be equal to a new calculation from the body under the
+    correction rules of the header.
 
     Attributes:
-        intervals_version: version of the interval shape and the lane
+        intervals_version: the version of the interval shape and the lane
             vocabulary.
         intervals: the corrected intervals as plain JSON objects.
     """
@@ -377,21 +393,21 @@ class Appendix(
 
 
 class Footer(msgspec.Struct, frozen=True, tag_field="hudini", tag=FOOTER_MARK, omit_defaults=True):
-    """Last line of a log: the completeness seal, plus a digest of the body.
+    """The last line of a log: the completeness seal and a digest of the body.
 
-    The line starts with ``"hudini": "footer"``. A file without a footer
-    is a partial parse. Every field except ``runtime_s`` is derivable
-    from the body, and the digest must equal a recomputation from it.
+    The line starts with ``"hudini": "footer"``. A file without a footer is a
+    partial parse. A reader can derive all fields except ``runtime_s`` from the
+    body. The digest must be equal to a new calculation from the body.
 
     Attributes:
-        observations: body line count.
-        frames_sampled: count of ``layout`` observations.
-        achieved_fps: the sampling rate the source could deliver.
-        runtime_s: wall-clock duration of the parse in seconds.
-        summary_version: version of the embedded summary shape.
-        summary: the case summary as a plain JSON object. Convert it to
-            the typed shape only when ``summary_version`` matches the
-            version you know, so an old shape cannot break the read.
+        observations: the number of body lines.
+        frames_sampled: the number of ``layout`` observations.
+        achieved_fps: the sampling rate that the parse got from the source.
+        runtime_s: the wall-clock duration of the parse in seconds.
+        summary_version: the version of the embedded summary shape.
+        summary: the case summary as a plain JSON object. A reader must convert
+            it to the typed shape only if ``summary_version`` matches. As a
+            result, an old shape cannot break the read.
     """
 
     observations: int
@@ -406,11 +422,11 @@ class Footer(msgspec.Struct, frozen=True, tag_field="hudini", tag=FOOTER_MARK, o
 class Log:
     """The in-memory form of one log file.
 
-    Iterates as its observations, so views accept a Log or a plain sequence
-    of observations through one signature.
+    Iteration over a Log gives its observations. As a result, views accept a
+    Log or a plain sequence of observations through one signature.
 
     Attributes:
-        appendix: None for a partial file or a log written without one.
+        appendix: None for a partial file or for a log without an appendix.
         footer: None for a partial file.
     """
 
@@ -447,7 +463,7 @@ def decode_header(line: bytes | str) -> Header:
     """
     header = _header_decoder.decode(line)
     if header.log_version != LOG_VERSION:
-        raise ValueError(f"unsupported log version {header.log_version}; supported: {LOG_VERSION}")
+        raise ValueError(f"unsupported log version {header.log_version}. Supported: {LOG_VERSION}")
     return header
 
 
@@ -479,11 +495,11 @@ def decode_footer(line: bytes | str) -> Footer:
 
 
 def json_schema() -> dict:
-    """The JSON Schema of the three line shapes, generated from the structs.
+    """The JSON Schema of the four line shapes, generated from the structs.
 
-    The shapes are listed under ``anyOf`` rather than a tagged union.
-    The ``hudini`` key names the line kind: ``header``, ``appendix``,
-    or ``footer``. A line without it is an observation.
+    The schema lists the shapes under ``anyOf``. The ``hudini`` key names the
+    line kind: ``header``, ``appendix``, or ``footer``. A line without this key
+    is an observation.
     """
     shapes, definitions = msgspec.json.schema_components((Header, Observation, Appendix, Footer))
     return {"$defs": definitions, "anyOf": list(shapes)}
